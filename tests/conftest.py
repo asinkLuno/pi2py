@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-# The OpenAI-compatible test provider documented in CLAUDE.md, as a
+# The OpenAI-compatible test provider used for live tests, as a
 # models.json custom-provider entry. Supply PI2PY_TEST_API_KEY in the
 # environment to run live provider tests.
 PROVIDER = {

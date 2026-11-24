@@ -1,4 +1,4 @@
-"""Agent facade: one real task against the CLAUDE.md test provider."""
+"""Agent facade: one real task against the live test provider."""
 
 import io
 import json
