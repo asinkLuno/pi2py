@@ -43,21 +43,22 @@ def _node_version(node: str) -> tuple[int, int, int] | None:
     return version
 
 
-def _candidates() -> Iterator[str]:
-    # Explicit override: if set, it is the only candidate.
-    if override := Pi2pyConfig().node:
-        yield override
+def _version_dir_candidates(root: Path, *rel_bin: str) -> Iterator[str]:
+    """Yield node binaries inside versioned dirs (nvm/fnm), newest SemVer first."""
+    if not root.is_dir():
         return
-    if found := shutil.which("node"):
-        yield found
-    home = Path.home()
-    # nvm: pick the newest installed version
-    nvm_root = home / ".nvm" / "versions" / "node"
-    if nvm_root.is_dir():
-        for d in sorted(nvm_root.iterdir(), reverse=True):
-            candidate = d / "bin" / "node"
-            if candidate.is_file():
-                yield str(candidate)
+    dirs = sorted(
+        root.iterdir(),
+        key=lambda d: (_parse_version(d.name) or (0, 0, 0), d.name),
+        reverse=True,
+    )
+    for d in dirs:
+        candidate = d.joinpath(*rel_bin)
+        if candidate.is_file():
+            yield str(candidate)
+
+
+def _static_candidates(home: Path) -> Iterator[str]:
     for path in (
         home / ".volta" / "bin" / "node",
         home / ".asdf" / "shims" / "node",
@@ -67,23 +68,33 @@ def _candidates() -> Iterator[str]:
     ):
         if path.is_file():
             yield str(path)
-    # fnm: newest installed version first
+
+
+def _candidates() -> Iterator[str]:
+    # Explicit override: if set, it is the only candidate.
+    if override := Pi2pyConfig().node:
+        yield override
+        return
+    if found := shutil.which("node"):
+        yield found
+    home = Path.home()
+    yield from _version_dir_candidates(
+        home / ".nvm" / "versions" / "node", "bin", "node"
+    )
+    yield from _static_candidates(home)
     for fnm_root in (
         home / ".local" / "share" / "fnm" / "node-versions",
         home / "Library" / "Application Support" / "fnm" / "node-versions",
     ):
-        if fnm_root.is_dir():
-            for d in sorted(fnm_root.iterdir(), reverse=True):
-                candidate = d / "installation" / "node"
-                if candidate.is_file():
-                    yield str(candidate)
+        yield from _version_dir_candidates(fnm_root, "installation", "node")
 
 
 def find_node() -> str:
     """Return the path of a Node.js >= 22.19.0 runtime.
 
-    Search order: $PI2PY_NODE, PATH, nvm (newest first), volta, fnm, asdf,
-    common install locations. Raises NodeNotFoundError otherwise.
+    Search order: $PI2PY_NODE, PATH, nvm (newest first), volta, asdf,
+    common install locations, fnm (newest first). Raises NodeNotFoundError
+    otherwise.
     """
     rejected: list[str] = []
     for candidate in _candidates():

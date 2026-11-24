@@ -9,18 +9,21 @@ unwritable audit dir never loses a finished model call (stderr
 complaint instead).
 """
 
+import os
 import sys
 from pathlib import Path
 
 from pi2py import Agent, McpServer
 
-# models.json custom-provider entry (CLAUDE.md "测试用 Provider")
+# models.json custom-provider entry (set PI2PY_TEST_API_KEY in env)
 PROVIDER: dict = {
     "id": "dianxian-note",
     "name": "Diandian Note Prev",
-    "baseUrl": "https://note3-prev-api.askdiandian.com/v1",
+    "baseUrl": os.environ.get(
+        "PI2PY_TEST_BASE_URL", "https://note3-prev-api.askdiandian.com/v1"
+    ),
     "api": "openai-completions",
-    "apiKey": "***REMOVED***",
+    "apiKey": os.environ.get("PI2PY_TEST_API_KEY", ""),
     "compat": {
         "supportsStore": False,
         "supportsDeveloperRole": False,

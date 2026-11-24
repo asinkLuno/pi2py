@@ -9,7 +9,8 @@
 //     go to stderr.
 //   * Requests carry a string `id`; responses echo it. Responses are async —
 //     correlate by id, never by order.
-//   * Closing stdin requests a graceful exit.
+//   * Out-of-band `{ type: "abort", id? }` interrupts an active agent.run.
+//   * Closing stdin drains in-flight commands, closes MCP clients, and exits.
 
 const PROTOCOL = 1;
 const MIN_NODE = [22, 19, 0];
@@ -35,6 +36,22 @@ function versionAtLeast(v, min) {
   return true;
 }
 
+// Deterministic JSON encoding with sorted object keys so equivalent MCP server
+// definitions (e.g. different env dict insertion orders) share one connection.
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const entries = Object.keys(value)
+    .sort()
+    .filter((k) => value[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`);
+  return `{${entries.join(",")}}`;
+}
+
 // --- commands -------------------------------------------------------------
 
 // Lazy imports keep `ping` startup light; the pi packages load on first agent use.
@@ -50,9 +67,9 @@ async function loadPi() {
 // --- MCP ------------------------------------------------------------------
 
 // Connections live for the whole sidecar process: the server process holds
-// state (e.g. a DB pool) that must survive runs. Keyed by the canonical
-// server definition, so identical definitions share one connection. No
-// explicit teardown — the server child exits on stdin EOF when we do.
+// state (e.g. a DB pool) that must survive runs. Keyed by canonical server
+// definition, so identical definitions share one connection. On transport
+// close/error, the entry is evicted so the next run transparently reconnects.
 const mcpConnections = new Map();
 
 async function loadMcp() {
@@ -79,7 +96,7 @@ function mcpContentToPi(content) {
 // passed when the caller provided one. Protocol-level errors from callTool
 // are rethrown: the agent loop turns them into error tool results the
 // model can see and react to.
-async function connectMcpServer(def) {
+async function connectMcpServer(def, onDisconnect) {
   const { Client, StdioClientTransport, StreamableHTTPClientTransport, Type } = await loadMcp();
   let transport;
   if (def.url) {
@@ -88,49 +105,84 @@ async function connectMcpServer(def) {
     transport = new StdioClientTransport({
       command: def.command,
       args: def.args ?? [],
-      ...(def.env ? { env: def.env } : {}),
+      ...(def.env !== undefined ? { env: def.env } : {}),
     });
   } else {
     throw new Error("mcp server needs command (stdio) or url (http)");
   }
+
+  let closed = false;
+  const evict = () => {
+    if (closed) return;
+    closed = true;
+    onDisconnect();
+  };
+  transport.onclose = evict;
+  transport.onerror = (err) => {
+    log("mcp transport error:", err?.message ?? String(err));
+  };
+
   const client = new Client({ name: "pi2py", version: "1" });
+  client.onclose = evict;
   await client.connect(transport);
   const { tools } = await client.listTools();
-  return tools.map((tool) => ({
+  const agentTools = tools.map((tool) => ({
     // shortcut: no cross-server name prefixing; a duplicate name shadows earlier ones
     name: tool.name,
     label: tool.name,
     description: tool.description ?? "",
     parameters: Type.Unsafe(tool.inputSchema ?? { type: "object" }),
     execute: async (toolCallId, params, signal) => {
-      const result = await client.callTool({ name: tool.name, arguments: params }, undefined, { signal });
-      return {
-        content: mcpContentToPi(result.content),
-        details: result,
-        ...(result.isError ? { isError: true } : {}),
-      };
+      try {
+        const result = await client.callTool({ name: tool.name, arguments: params }, undefined, { signal });
+        return {
+          content: mcpContentToPi(result.content),
+          details: result,
+          ...(result.isError ? { isError: true } : {}),
+        };
+      } catch (err) {
+        if (closed) evict();
+        throw err;
+      }
     },
   }));
+  return { client, tools: agentTools };
 }
 
-// Get-or-connect every server in `defs`; failures evict the cache entry so
-// a later run can retry.
+// Get-or-connect every server in `defs`; failures or disconnects evict the
+// cache entry so a later run can retry.
 async function mcpTools(defs) {
   const tools = [];
   for (const def of defs ?? []) {
-    const key = JSON.stringify(def);
+    const key = canonicalJson(def);
     if (!mcpConnections.has(key)) {
-      mcpConnections.set(
-        key,
-        connectMcpServer(def).catch((err) => {
+      const entry = connectMcpServer(def, () => {
+        if (mcpConnections.get(key) === entry) {
           mcpConnections.delete(key);
-          throw err;
-        }),
-      );
+        }
+      }).catch((err) => {
+        if (mcpConnections.get(key) === entry) {
+          mcpConnections.delete(key);
+        }
+        throw err;
+      });
+      mcpConnections.set(key, entry);
     }
-    tools.push(...(await mcpConnections.get(key)));
+    const conn = await mcpConnections.get(key);
+    tools.push(...conn.tools);
   }
   return tools;
+}
+
+async function closeAllMcp() {
+  const entries = Array.from(mcpConnections.values());
+  mcpConnections.clear();
+  await Promise.allSettled(
+    entries.map(async (promise) => {
+      const conn = await promise;
+      await conn.client.close();
+    }),
+  );
 }
 
 // Wire shape for forwarded agent events: message_update keeps only the delta
@@ -144,6 +196,8 @@ function slimAgentEvent(event) {
     assistantMessageEvent: { type: ame.type, ...(ame.delta !== undefined ? { delta: ame.delta } : {}) },
   };
 }
+
+let activeRun = null;
 
 const commands = {
   ping: () => ({ pong: true, node: process.version }),
@@ -238,10 +292,12 @@ const commands = {
           }
         })
       : null;
+    activeRun = { id: msg.id ?? null, agent };
     try {
       await agent.prompt(msg.input);
       await agent.waitForIdle();
     } finally {
+      if (activeRun?.agent === agent) activeRun = null;
       unsubscribe?.();
     }
 
@@ -251,6 +307,9 @@ const commands = {
     const last = agent.state.messages.findLast((m) => m.role === "assistant");
     if (!last) {
       throw new Error("agent produced no assistant message");
+    }
+    if (last.stopReason === "error" || last.stopReason === "aborted") {
+      throw new Error(`agent stopped with reason: ${last.stopReason}`);
     }
     return {
       content: piAi.contentText(last.content),
@@ -289,6 +348,38 @@ let buf = "";
 // next command (responses correlate by id, not order).
 let chain = Promise.resolve();
 
+function enqueueLine(line) {
+  if (line.trim() === "") return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    chain = chain
+      .then(() => send({ type: "response", id: null, success: false, error: "parse error: line is not JSON" }))
+      .catch((err) => log("response send failed:", err?.message ?? String(err)));
+    return;
+  }
+  // Out-of-band abort interrupts the active run without waiting behind it in `chain`.
+  if (msg.type === "abort") {
+    if (activeRun && (msg.id === undefined || activeRun.id === msg.id)) {
+      try {
+        activeRun.agent.abort();
+      } catch (err) {
+        log("abort failed:", err?.message ?? String(err));
+      }
+    }
+    return;
+  }
+  chain = chain
+    .then(() => handleMessage(msg))
+    .catch((err) => log("line handler failed:", err?.stack ?? String(err)));
+}
+
+async function handleMessage(msg) {
+  const { ok, data, error } = await handle(msg);
+  send({ type: "response", id: msg.id ?? null, success: ok, ...(ok ? { data } : { error }) });
+}
+
 process.stdin.setEncoding("utf8");
 
 process.stdin.on("data", (chunk) => {
@@ -297,26 +388,22 @@ process.stdin.on("data", (chunk) => {
   while ((idx = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, idx).replace(/\r$/, "");
     buf = buf.slice(idx + 1);
-    chain = chain.then(() => handleLine(line));
+    enqueueLine(line);
   }
 });
 
-async function handleLine(line) {
-  if (line.trim() === "") return;
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    send({ type: "response", id: null, success: false, error: "parse error: line is not JSON" });
-    return;
-  }
-  const { ok, data, error } = await handle(msg);
-  send({ type: "response", id: msg.id ?? null, success: ok, ...(ok ? { data } : { error }) });
-}
-
 process.stdin.on("end", () => {
-  log("stdin closed, exiting");
-  process.exit(0);
+  if (buf.trim() !== "") {
+    const tail = buf.replace(/\r$/, "");
+    buf = "";
+    enqueueLine(tail);
+  }
+  log("stdin closed, draining");
+  const hardExit = setTimeout(() => process.exit(0), 3000);
+  hardExit.unref();
+  chain
+    .then(() => closeAllMcp())
+    .finally(() => process.exit(0));
 });
 
 // Both process-fatal paths: stderr log, best-effort fatal record, exit.

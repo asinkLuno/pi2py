@@ -62,6 +62,20 @@ class _Pending:
         self.on_event: EventHandler | None = None
 
 
+def _terminate_proc(proc: subprocess.Popen[bytes], timeout: float) -> None:
+    try:
+        proc.wait(timeout=timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 class PiProcess:
     """A running pi2py Node sidecar process.
 
@@ -93,11 +107,13 @@ class PiProcess:
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._pending: dict[str, _Pending] = {}
+        self._timed_out_ids: deque[str] = deque(maxlen=256)
         self._next_id = 0
         self._init_event = threading.Event()
         self._node_version: str | None = None
         self._protocol: int | None = None
         self._fatal: str | None = None
+        self._closing = False
         self._dead = False
         self._exit_code: int | None = None
         self._stderr_lines: deque[str] = deque(maxlen=200)
@@ -131,7 +147,12 @@ class PiProcess:
         script = sidecar_dir / "sidecar.mjs"
         if not script.is_file():
             raise PiProcessError(f"sidecar script not found: {script}")
-        self._proc = subprocess.Popen(
+        self._closing = False
+        self._dead = False
+        self._fatal = None
+        self._exit_code = None
+        self._init_event.clear()
+        proc = subprocess.Popen(
             [node, str(script)],
             cwd=str(sidecar_dir),
             stdin=subprocess.PIPE,
@@ -139,18 +160,21 @@ class PiProcess:
             stderr=subprocess.PIPE,
             env=self._env if self._env is not None else os.environ.copy(),
         )
+        self._proc = proc
         self._threads = [
             threading.Thread(
-                target=self._reader_loop, name="pi2py-reader", daemon=True
+                target=self._reader_loop, args=(proc,), name="pi2py-reader", daemon=True
             ),
             threading.Thread(
-                target=self._stderr_loop, name="pi2py-stderr", daemon=True
+                target=self._stderr_loop, args=(proc,), name="pi2py-stderr", daemon=True
             ),
         ]
         for t in self._threads:
             t.start()
         _LIVE.add(self)
+        self._await_ready()
 
+    def _await_ready(self) -> None:
         if not self._init_event.wait(self._startup_timeout):
             self._kill_hard()
             raise PiProcessError(
@@ -159,6 +183,9 @@ class PiProcess:
         if self._fatal is not None:
             self._kill_hard()
             raise PiProcessError(f"sidecar failed to start: {self._fatal}")
+        if self._dead:
+            self._kill_hard()
+            raise PiProcessError(f"sidecar failed to start: {self._death_message()}")
         if self._protocol != _PROTOCOL:
             self._kill_hard()
             raise PiProcessError(
@@ -183,14 +210,7 @@ class PiProcess:
         """
         if self._proc is None:
             raise PiProcessError("PiProcess not started")
-        with self._pending_lock:
-            if self._dead:
-                raise PiProcessError(self._death_message())
-            pid = str(self._next_id)
-            self._next_id += 1
-            pending = _Pending()
-            pending.on_event = on_event
-            self._pending[pid] = pending
+        pid, pending = self._register_pending(on_event)
         record: Record = {"id": pid, "type": command}
         if payload:
             record.update(payload)
@@ -201,8 +221,7 @@ class PiProcess:
                 self._pending.pop(pid, None)
             raise
         if not pending.event.wait(timeout):
-            with self._pending_lock:
-                self._pending.pop(pid, None)
+            self._abort_timed_out(pid)
             if self._dead:
                 raise PiProcessError(self._death_message()) from None
             raise SidecarTimeout(f"no response for {command!r} within {timeout}s")
@@ -210,29 +229,45 @@ class PiProcess:
             raise pending.error
         return pending.result or {}
 
+    def _register_pending(self, on_event: EventHandler | None) -> tuple[str, _Pending]:
+        with self._pending_lock:
+            if self._dead or self._closing:
+                raise PiProcessError(self._death_message())
+            pid = str(self._next_id)
+            self._next_id += 1
+            pending = _Pending()
+            pending.on_event = on_event
+            self._pending[pid] = pending
+            return pid, pending
+
+    def _abort_timed_out(self, pid: str) -> None:
+        with self._pending_lock:
+            self._pending.pop(pid, None)
+            self._timed_out_ids.append(pid)
+        if not self._dead and not self._closing:
+            try:
+                self._send({"type": "abort", "id": pid})
+            except PiProcessError:
+                pass
+
     def close(self, timeout: float = _CLOSE_TIMEOUT) -> None:
         """Ask the sidecar to exit (close stdin), then reap it. Idempotent."""
-        proc = self._proc
-        if proc is None:
-            return
-        if not self._dead:
-            try:
-                assert proc.stdin is not None
-                proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+        with self._write_lock:
+            proc = self._proc
+            if proc is None:
+                return
+            self._closing = True
+            if not self._dead and proc.stdin is not None:
                 try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                    proc.stdin.close()
+                except (OSError, ValueError):
+                    pass
+        if not self._dead:
+            _terminate_proc(proc, timeout)
         for t in self._threads:
             t.join(timeout=2.0)
         self._proc = None
+        _LIVE.discard(self)
 
     def __enter__(self) -> Self:
         if self._proc is None:
@@ -245,23 +280,23 @@ class PiProcess:
     # -- internals ----------------------------------------------------------
 
     def _send(self, record: Record) -> None:
-        proc = self._proc
-        assert proc is not None and proc.stdin is not None
         data = (
             json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         ).encode("utf-8")
         with self._write_lock:
+            proc = self._proc
+            if self._closing or self._dead or proc is None or proc.stdin is None:
+                raise PiProcessError(self._death_message())
             try:
                 proc.stdin.write(data)
                 proc.stdin.flush()
-            except (BrokenPipeError, OSError) as exc:
+            except (BrokenPipeError, OSError, ValueError) as exc:
                 raise PiProcessError(self._death_message()) from exc
         # tapped outside the write lock so a slow callback can't block sends
         self._tap("tx", record)
 
-    def _reader_loop(self) -> None:
-        proc = self._proc
-        assert proc is not None and proc.stdout is not None
+    def _reader_loop(self, proc: subprocess.Popen[bytes]) -> None:
+        assert proc.stdout is not None
         # Binary readline splits on b"\n" only (never on U+2028/U+2029),
         # matching the sidecar's framing rules.
         out = proc.stdout
@@ -281,28 +316,14 @@ class PiProcess:
                 "rx", record
             )  # before dispatch: response is tapped by the time request() returns
             self._dispatch(record)
-        self._on_death()
+        self._on_death(proc)
 
     def _dispatch(self, record: Record) -> None:
         rtype = record.get("type")
         if rtype == "response":
-            rid = record.get("id")
-            with self._pending_lock:
-                pending = self._pending.pop(rid, None) if isinstance(rid, str) else None
-            if pending is None:
-                self._stderr_lines.append(
-                    "[pi2py] stray response: "
-                    + json.dumps(record, ensure_ascii=False)[:200]
-                )
-                return
-            if record.get("success"):
-                data = record.get("data")
-                pending.result = data if isinstance(data, dict) else {}
-            else:
-                pending.error = SidecarCommandError(
-                    str(record.get("error", "command failed"))
-                )
-            pending.event.set()
+            self._handle_response(record)
+        elif rtype == "event":
+            self._handle_event(record)
         elif rtype == "ready":
             protocol = record.get("protocol")
             self._protocol = protocol if isinstance(protocol, int) else None
@@ -312,15 +333,38 @@ class PiProcess:
         elif rtype == "fatal":
             self._fatal = str(record.get("message", "unknown fatal error"))
             self._init_event.set()
-        elif rtype == "event":
-            handler = self._event_handler_for(record)
-            if handler is not None:
-                try:
-                    handler(record)
-                except Exception as exc:  # noqa: BLE001 — user callbacks must not kill the reader thread
-                    self._stderr_lines.append(f"[pi2py] on_event raised: {exc!r}")
         else:
             self._stderr_lines.append(f"[pi2py] unknown record type: {rtype!r}")
+
+    def _handle_response(self, record: Record) -> None:
+        rid = record.get("id")
+        with self._pending_lock:
+            pending = self._pending.pop(rid, None) if isinstance(rid, str) else None
+            was_timed_out = isinstance(rid, str) and rid in self._timed_out_ids
+        if pending is None:
+            if not was_timed_out:
+                self._stderr_lines.append(
+                    "[pi2py] stray response: "
+                    + json.dumps(record, ensure_ascii=False)[:200]
+                )
+            return
+        if record.get("success"):
+            data = record.get("data")
+            pending.result = data if isinstance(data, dict) else {}
+        else:
+            pending.error = SidecarCommandError(
+                str(record.get("error", "command failed"))
+            )
+        pending.event.set()
+
+    def _handle_event(self, record: Record) -> None:
+        handler = self._event_handler_for(record)
+        if handler is None:
+            return
+        try:
+            handler(record)
+        except Exception as exc:  # noqa: BLE001 — user callbacks must not kill the reader thread
+            self._stderr_lines.append(f"[pi2py] on_event raised: {exc!r}")
 
     def _tap(self, direction: str, record: Record) -> None:
         if self._on_record is None:
@@ -336,21 +380,22 @@ class PiProcess:
         if isinstance(rid, str):
             with self._pending_lock:
                 pending = self._pending.get(rid)
+                timed_out = rid in self._timed_out_ids
             if pending is not None and pending.on_event is not None:
                 return pending.on_event
+            if timed_out:
+                return None
         return self._on_event
 
-    def _stderr_loop(self) -> None:
-        proc = self._proc
-        assert proc is not None and proc.stderr is not None
+    def _stderr_loop(self, proc: subprocess.Popen[bytes]) -> None:
+        assert proc.stderr is not None
         for line in iter(proc.stderr.readline, b""):
             self._stderr_lines.append(
                 line.decode("utf-8", errors="replace").rstrip("\n")
             )
 
-    def _on_death(self) -> None:
-        proc = self._proc
-        code = proc.wait() if proc is not None else None
+    def _on_death(self, proc: subprocess.Popen[bytes]) -> None:
+        code = proc.wait()
         with self._pending_lock:
             if self._dead:
                 return
@@ -358,6 +403,7 @@ class PiProcess:
             self._exit_code = code
             pending = list(self._pending.items())
             self._pending.clear()
+        self._init_event.set()
         for _, p in pending:
             p.error = PiProcessError(self._death_message())
             p.event.set()
@@ -374,10 +420,13 @@ class PiProcess:
         proc = self._proc
         if proc is None:
             return
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
         proc.wait()
         for t in self._threads:
             t.join(timeout=2.0)
+        self._proc = None
+        _LIVE.discard(self)
 
 
 _LIVE: "weakref.WeakSet[PiProcess]" = weakref.WeakSet()

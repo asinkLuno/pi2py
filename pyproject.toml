@@ -1,7 +1,7 @@
 [project]
 name = "pi2py"
 version = "0.1.0"
-description = "Add your description here"
+description = "Synchronous Python bridge to pi's agent runtime (@earendil-works/pi-agent-core) via a Node sidecar"
 readme = "README.md"
 authors = [
     { name = "guozr", email = "guozr1997@hotmail.com" }
@@ -22,7 +22,6 @@ dev = [
     "mdformat>=1.0.0",
     "pytest>=9.1.1",
     "radon>=6.0.1",
-    "randon>=0.0.6",
     "ruff>=0.17.1",
     "ty>=0.0.88",
     "vulture>=2.16",

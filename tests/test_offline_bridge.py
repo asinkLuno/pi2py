@@ -1,0 +1,396 @@
+"""Offline behavioral tests for bridge reliability, lifecycle, and edge cases.
+
+All tests here run without network access or npm install: they exercise the
+Python transport/agent/render/node/install layers directly or against minimal
+local Node scripts.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from rich.console import Console
+
+from pi2py import (
+    Agent,
+    McpServer,
+    PiProcess,
+    PiProcessError,
+    RunPrinter,
+    SidecarTimeout,
+    ensure_sidecar,
+)
+from pi2py._node import _candidates
+from pi2py.agent import RunEvent, _total_usage
+
+NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
+
+
+def _write_sidecar(directory: Path, body: str) -> Path:
+    (directory / "sidecar.mjs").write_text(body, encoding="utf-8")
+    return directory
+
+
+# --- transport lifecycle & concurrency -------------------------------------
+
+
+@needs_node
+def test_start_fails_fast_when_sidecar_crashes_immediately(tmp_path: Path) -> None:
+    _write_sidecar(
+        tmp_path,
+        'process.stderr.write("boom on boot\\n"); process.exit(42);\n',
+    )
+    proc = PiProcess(sidecar_dir=tmp_path, startup_timeout=10.0)
+    t0 = time.monotonic()
+    with pytest.raises(PiProcessError, match="boom on boot"):
+        proc.start()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 3.0, f"start() hung {elapsed:.2f}s instead of failing fast"
+    assert not proc.alive
+
+
+@needs_node
+def test_agent_recovers_after_initial_start_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    class FlakyProcess(PiProcess):
+        def start(self) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise PiProcessError("transient boot failure")
+            super().start()
+
+    real_sidecar = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node"
+    # Use a minimal echo-like sidecar that handles agent.run offline.
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            send({ type: "response", id: msg.id, success: true, data: { content: "ok", messages: [] } });
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    assert real_sidecar.is_dir()
+    monkeypatch.setattr(
+        "pi2py.agent.PiProcess",
+        lambda: FlakyProcess(sidecar_dir=tmp_path),
+    )
+    with Agent(model="m", provider={"id": "p"}) as agent:
+        with pytest.raises(PiProcessError, match="transient boot failure"):
+            agent.run("first")
+        # Second call must retry spawning instead of reusing a broken PiProcess.
+        out = agent.run("second")
+        assert out.content == "ok"
+
+
+@needs_node
+def test_timeout_sends_abort_and_drops_stale_events(tmp_path: Path) -> None:
+    """When a request times out, sidecar receives abort and late events do not
+    leak to the global on_event handler."""
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let aborted = false;
+        let activeTimer = null;
+        let activeResolve = null;
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            if (msg.type === "abort") {
+              aborted = true;
+              if (activeTimer) clearTimeout(activeTimer);
+              if (activeResolve) activeResolve();
+              continue;
+            }
+            if (msg.type === "slow") {
+              new Promise((resolve) => {
+                activeResolve = resolve;
+                activeTimer = setTimeout(resolve, 5000);
+              }).then(() => {
+                send({ type: "event", kind: "agent", id: msg.id, event: { type: "late" } });
+                send({ type: "response", id: msg.id, success: false, error: "aborted" });
+              });
+              continue;
+            }
+            if (msg.type === "was_aborted") {
+              send({ type: "response", id: msg.id, success: true, data: { aborted } });
+            }
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    global_events: list[dict] = []
+    with PiProcess(sidecar_dir=tmp_path, on_event=global_events.append) as proc:
+        with pytest.raises(SidecarTimeout):
+            proc.request("slow", timeout=0.15, on_event=lambda _: None)
+        # Subsequent request succeeds quickly because abort unblocked slow work.
+        res = proc.request("was_aborted", timeout=2.0)
+        assert res["aborted"] is True
+    assert global_events == []
+
+
+@needs_node
+def test_concurrent_close_and_request_never_raises_value_error(tmp_path: Path) -> None:
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            send({ type: "response", id: msg.id, success: true, data: { ok: true } });
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    unexpected: list[BaseException] = []
+    for _ in range(10):
+        proc = PiProcess(sidecar_dir=tmp_path)
+        proc.start()
+
+        def hammer(p: PiProcess = proc) -> None:
+            for _ in range(20):
+                try:
+                    p.request("ping", timeout=2.0)
+                except PiProcessError:
+                    return
+                except BaseException as exc:  # noqa: BLE001
+                    unexpected.append(exc)
+                    return
+
+        t = threading.Thread(target=hammer)
+        t.start()
+        time.sleep(0.002)
+        proc.close()
+        t.join(timeout=5.0)
+    assert unexpected == []
+
+
+@needs_node
+def test_sidecar_stdin_end_drains_inflight_command() -> None:
+    """Real sidecar.mjs must finish an in-flight command before exiting on stdin EOF."""
+    import subprocess
+
+    assert NODE is not None
+    script = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "pi2py"
+        / "node"
+        / "sidecar.mjs"
+    )
+    # Send a ping immediately followed by stdin EOF (without trailing LF);
+    # response must still arrive before exit.
+    res = subprocess.run(
+        [NODE, str(script)],
+        input='{"id":"1","type":"ping"}',
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    records = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+    assert any(
+        r.get("type") == "response" and r.get("id") == "1" and r.get("success") is True
+        for r in records
+    ), f"missing ping response before exit; got: {records}"
+
+
+# --- McpServer, usage, audit, render ---------------------------------------
+
+
+def test_mcp_server_validates_at_construction_and_preserves_empty_env() -> None:
+    with pytest.raises(ValueError):
+        McpServer()
+    with pytest.raises(ValueError):
+        McpServer(command="x", url="http://example.com")
+
+    srv = McpServer(command="python", args=["-V"], env={})
+    assert srv.payload() == {"command": "python", "args": ["-V"], "env": {}}
+
+
+def test_total_usage_skips_booleans_and_non_numeric() -> None:
+    messages = [
+        {"usage": {"input": 10, "output": 5, "cached": True, "cost": {"total": 1.0}}},
+        {"usage": {"input": 20, "output": 7, "cached": False}},
+    ]
+    assert _total_usage(messages) == {"input": 30, "output": 12}
+
+
+def test_audit_log_sanitizes_name_and_avoids_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class StubProcess:
+        def request(self, command: str, payload: dict, **kwargs: object) -> dict:
+            return {"content": payload["input"], "messages": []}
+
+    agent = Agent(
+        model="m",
+        provider={"id": "p"},
+        name="../evil/agent name",
+        audit_dir=tmp_path,
+    )
+    monkeypatch.setattr(agent, "_process", StubProcess())
+    agent.run("one")
+    agent.run("two")
+    # Files must stay directly inside tmp_path (no directory traversal) and not overwrite.
+    files = sorted(tmp_path.glob("*.jsonl"))
+    assert len(files) == 2
+    contents = {json.loads(f.read_text(encoding="utf-8"))["content"] for f in files}
+    assert contents == {"one", "two"}
+
+
+def test_print_response_stops_live_on_stream_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+    stopped: list[bool] = []
+    orig_stop = RunPrinter.close if hasattr(RunPrinter, "close") else None
+
+    class FailingAgent(Agent):
+        def run(self, input: str, *, stream: bool = False):  # type: ignore[override]
+            def gen():
+                yield RunEvent(
+                    type="message_start",
+                    raw={"type": "message_start", "message": {"role": "assistant"}},
+                )
+                yield RunEvent(
+                    type="message_update",
+                    raw={
+                        "type": "message_update",
+                        "assistantMessageEvent": {
+                            "type": "thinking_delta",
+                            "delta": "hmm",
+                        },
+                    },
+                )
+                raise RuntimeError("stream died mid-flight")
+
+            return gen()
+
+    from rich.live import Live
+
+    real_live_stop = Live.stop
+
+    def spy_stop(self: Live) -> None:
+        stopped.append(True)
+        real_live_stop(self)
+
+    monkeypatch.setattr(Live, "stop", spy_stop)
+
+    import io
+
+    buf = io.StringIO()
+    console = Console(file=buf, width=80, force_terminal=True)
+    agent = FailingAgent(model="m", provider={"id": "p"})
+    with pytest.raises(RuntimeError, match="stream died mid-flight"):
+        agent.print_response("hi", console=console)
+    assert stopped, "Live.stop() was not called when stream raised mid-flight"
+    _ = orig_stop
+
+
+# --- node discovery & sidecar install --------------------------------------
+
+
+def test_node_candidates_sort_nvm_versions_by_semver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PI2PY_NODE", raising=False)
+    monkeypatch.setattr("pi2py._node.shutil.which", lambda _: None)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    nvm = tmp_path / ".nvm" / "versions" / "node"
+    for ver in ("v22.9.0", "v22.20.0", "v24.9.0", "v24.13.1"):
+        binary = nvm / ver / "bin" / "node"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+
+    found = [p for p in _candidates() if str(nvm) in p]
+    versions = [Path(p).parent.parent.name for p in found]
+    assert versions == ["v24.13.1", "v24.9.0", "v22.20.0", "v22.9.0"]
+
+
+def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PI2PY_SIDECAR_DIR", str(tmp_path))
+    (tmp_path / "sidecar.mjs").write_text("// stale script\n", encoding="utf-8")
+    (tmp_path / "package.json").write_bytes(
+        (
+            Path(__file__).resolve().parent.parent
+            / "src"
+            / "pi2py"
+            / "node"
+            / "package.json"
+        ).read_bytes()
+    )
+    (tmp_path / "package-lock.json").write_bytes(
+        (
+            Path(__file__).resolve().parent.parent
+            / "src"
+            / "pi2py"
+            / "node"
+            / "package-lock.json"
+        ).read_bytes()
+    )
+    (tmp_path / ".complete").write_text("ok\n", encoding="utf-8")
+
+    npm_called = False
+
+    def fake_npm(directory: Path) -> None:
+        nonlocal npm_called
+        npm_called = True
+
+    monkeypatch.setattr("pi2py._install._run_npm_ci", fake_npm)
+    result_dir = ensure_sidecar()
+    assert result_dir == tmp_path
+    # Same lockfile means no expensive npm ci needed, yet stale sidecar.mjs is refreshed.
+    assert not npm_called
+    assert "// stale script" not in (tmp_path / "sidecar.mjs").read_text(
+        encoding="utf-8"
+    )

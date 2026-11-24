@@ -20,7 +20,8 @@ import platformdirs
 from pi2py._node import find_node
 from pi2py.config import Pi2pyConfig
 
-SIDECAR_FILES = ("sidecar.mjs", "package.json", "package-lock.json")
+LOCK_FILES = ("package.json", "package-lock.json")
+SIDECAR_FILES = ("sidecar.mjs", *LOCK_FILES)
 
 
 class SidecarInstallError(Exception):
@@ -31,17 +32,38 @@ def _resource_bytes(name: str) -> bytes:
     return (files("pi2py") / "node" / name).read_bytes()
 
 
+def _hash_files(names: tuple[str, ...]) -> str:
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf-8"))
+        digest.update(_resource_bytes(name))
+    return digest.hexdigest()[:12]
+
+
 def _sidecar_hash() -> str:
     """Content hash of the shipped sidecar files — any change re-installs.
 
     Hashing only the lockfile would run a stale sidecar.mjs from the cache
     after upgrades that don't touch dependencies.
     """
-    digest = hashlib.sha256()
-    for name in SIDECAR_FILES:
-        digest.update(name.encode("utf-8"))
-        digest.update(_resource_bytes(name))
-    return digest.hexdigest()[:12]
+    return _hash_files(SIDECAR_FILES)
+
+
+def _dir_matches_lock(directory: Path) -> bool:
+    for name in LOCK_FILES:
+        path = directory / name
+        if not path.is_file() or path.read_bytes() != _resource_bytes(name):
+            return False
+    return True
+
+
+def _sync_script_if_stale(directory: Path) -> None:
+    script = directory / "sidecar.mjs"
+    expected = _resource_bytes("sidecar.mjs")
+    if not script.is_file() or script.read_bytes() != expected:
+        tmp = directory / f".sidecar-{os.getpid()}-{uuid.uuid4().hex[:6]}.mjs"
+        tmp.write_bytes(expected)
+        tmp.replace(script)
 
 
 def sidecar_cache_dir() -> Path:
@@ -93,7 +115,8 @@ def _run_npm_ci(directory: Path) -> None:
 def ensure_sidecar() -> Path:
     """Return a cache dir containing sidecar.mjs + node_modules, installing on first use."""
     target = sidecar_cache_dir()
-    if (target / ".complete").is_file():
+    if (target / ".complete").is_file() and _dir_matches_lock(target):
+        _sync_script_if_stale(target)
         return target
 
     staging = target.parent / f".staging-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -110,11 +133,10 @@ def ensure_sidecar() -> Path:
         try:
             staging.rename(target)
         except OSError:
-            if (target / ".complete").is_file():
-                # Another process won the install race; use theirs.
+            if (target / ".complete").is_file() and _dir_matches_lock(target):
+                _sync_script_if_stale(target)
                 return target
             if target.exists():
-                # Incomplete leftover from an older interrupted install.
                 shutil.rmtree(target, ignore_errors=True)
                 staging.rename(target)
             else:

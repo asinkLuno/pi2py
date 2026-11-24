@@ -2,6 +2,7 @@
 
 import io
 
+import pytest
 from rich.console import Console
 
 from pi2py.agent import RunEvent, RunPrinter
@@ -90,7 +91,8 @@ def test_thinking_only_message_still_prints() -> None:
     assert "let me think" in buf.getvalue()
 
 
-def test_live_path_on_forced_terminal() -> None:
+def test_live_path_on_forced_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
     buf = io.StringIO()
     console = Console(file=buf, width=80, force_terminal=True)
     feed(RunPrinter(console=console), assistant_stream())

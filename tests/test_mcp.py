@@ -23,30 +23,46 @@ TEST_SERVER = McpServer(
 
 def test_bad_server_definition_fails_at_construction() -> None:
     with pytest.raises(ValueError):
-        McpServer().payload()  # neither command nor url
+        McpServer()  # neither command nor url
     with pytest.raises(ValueError):
-        McpServer(command="x", url="http://x").payload()  # both
+        McpServer(command="x", url="http://x")  # both
 
 
 def test_unreachable_server_fails_before_model_call() -> None:
-    agent = Agent(
-        model="dots3-note-prev",
-        provider=PROVIDER,
-        mcp_servers=[McpServer(command="/nonexistent-mcp-server")],
-    )
-    with pytest.raises(SidecarCommandError):
+    with (
+        Agent(
+            model="dots3-note-prev",
+            provider=PROVIDER,
+            mcp_servers=[McpServer(command="/nonexistent-mcp-server")],
+        ) as agent,
+        pytest.raises(SidecarCommandError),
+    ):
         agent.run("hi")
 
 
+@pytest.mark.skipif(
+    not os.environ.get("PI2PY_TEST_API_KEY"),
+    reason="PI2PY_TEST_API_KEY not set for live provider tests",
+)
 def test_model_calls_tool() -> None:
-    agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
-    result = agent.run("Use the add tool to compute 2 + 3. Reply with just the number.")
-    assert result.content.strip() == "5"
+    with Agent(
+        model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER]
+    ) as agent:
+        result = agent.run(
+            "Use the add tool to compute 2 + 3. Reply with just the number."
+        )
+        assert result.content.strip() == "5"
 
 
+@pytest.mark.skipif(
+    not os.environ.get("PI2PY_TEST_API_KEY"),
+    reason="PI2PY_TEST_API_KEY not set for live provider tests",
+)
 def test_tool_error_is_visible_to_model() -> None:
-    agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
-    result = agent.run(
-        "Call the fail tool once, then reply with exactly the text it returned."
-    )
-    assert "boom" in result.content.lower()
+    with Agent(
+        model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER]
+    ) as agent:
+        result = agent.run(
+            "Call the fail tool once, then reply with exactly the text it returned."
+        )
+        assert "boom" in result.content.lower()

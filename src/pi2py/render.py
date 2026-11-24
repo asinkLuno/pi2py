@@ -8,7 +8,7 @@ from the final render.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 from rich.console import Console, Group, RenderableType
 from rich.live import Live
@@ -22,9 +22,11 @@ if TYPE_CHECKING:
 class RunPrinter:
     """Render a stream of :class:`~pi2py.agent.RunEvent` to a terminal.
 
-    Non-assistant messages are ignored; tool events arrive with M3's remote
-    tools and are ignored until then. On a non-terminal console (pipe, log
-    file) the live region is skipped and only the final message is printed.
+    Non-assistant messages and tool lifecycle events are skipped; only
+    assistant reasoning and text are rendered. On a non-terminal console
+    (pipe, log file) the live region is skipped and only the final message is
+    printed. Use as a context manager (or call :meth:`close`) so an active
+    ``Live`` region is always torn down even if the stream raises mid-flight.
     """
 
     def __init__(
@@ -35,6 +37,19 @@ class RunPrinter:
         self._live: Live | None = None
         self._thinking = ""
         self._text = ""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Stop any active Rich Live region without printing an incomplete turn."""
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+        self._thinking, self._text = "", ""
 
     def handle(self, event: RunEvent) -> None:
         role = (event.message or {}).get("role")

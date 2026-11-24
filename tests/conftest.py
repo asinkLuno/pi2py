@@ -5,13 +5,16 @@ import os
 import pytest
 
 # The OpenAI-compatible test provider documented in CLAUDE.md, as a
-# models.json custom-provider entry.
+# models.json custom-provider entry. Supply PI2PY_TEST_API_KEY in the
+# environment to run live provider tests.
 PROVIDER = {
     "id": "dianxian-note",
     "name": "Diandian Note Prev",
-    "baseUrl": "https://note3-prev-api.askdiandian.com/v1",
+    "baseUrl": os.environ.get(
+        "PI2PY_TEST_BASE_URL", "https://note3-prev-api.askdiandian.com/v1"
+    ),
     "api": "openai-completions",
-    "apiKey": "***REMOVED***",
+    "apiKey": os.environ.get("PI2PY_TEST_API_KEY", ""),
     "compat": {
         "supportsStore": False,
         "supportsDeveloperRole": False,

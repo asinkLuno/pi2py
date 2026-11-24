@@ -12,10 +12,16 @@ from rich.console import Console
 
 from pi2py import Agent, SidecarCommandError
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
-    reason="Node.js not available",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
+        reason="Node.js not available",
+    ),
+    pytest.mark.skipif(
+        not os.environ.get("PI2PY_TEST_API_KEY"),
+        reason="PI2PY_TEST_API_KEY not set for live provider tests",
+    ),
+]
 
 
 def test_agent_runs_a_task() -> None:

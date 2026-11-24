@@ -9,9 +9,11 @@ streaming ``run(input, stream=True) -> Iterator[RunEvent]``, and
 
 import json
 import queue
+import re
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,6 +24,8 @@ from rich.console import Console
 
 from pi2py.render import RunPrinter
 from pi2py.transport import PiProcess, Record
+
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
@@ -51,17 +55,38 @@ def load_skill(path: str | Path) -> str:
     return body
 
 
-def _total_usage(messages: list[dict]) -> dict[str, int]:
-    """Sum usage over all messages.
+def _build_instructions(
+    instructions: str | Sequence[str] | None,
+    skills: Sequence[str | Path] | None,
+) -> str | None:
+    if isinstance(instructions, str):
+        base: str | None = instructions
+    else:
+        base = "\n".join(instructions) if instructions is not None else None
+    if not skills:
+        return base
+    # Forced injection: skill bodies go straight into the system
+    # prompt, appended after the base instructions.
+    skill_text = "\n\n".join(load_skill(s) for s in skills)
+    return f"{base}\n\n{skill_text}" if base else skill_text
+
+
+def _sanitize_audit_name(name: str) -> str:
+    cleaned = _SAFE_NAME_RE.sub("_", name).strip("._")
+    return cleaned or "run"
+
+
+def _total_usage(messages: list[dict]) -> dict[str, int | float]:
+    """Sum numeric usage counters over all messages.
 
     Each assistant message's ``usage`` covers only its own provider turn;
     a tool-using run spans several, so totals must be summed. Non-numeric
-    values (``cost`` is a nested dict) are skipped.
+    values (booleans, nested dicts like ``cost``) are skipped.
     """
-    totals: dict[str, int] = {}
+    totals: dict[str, int | float] = {}
     for m in messages:
         for k, v in (m.get("usage") or {}).items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
                 totals[k] = totals.get(k, 0) + v
     return totals
 
@@ -71,8 +96,8 @@ class McpServer:
     """An MCP server the sidecar connects to, exposing its tools to the agent.
 
     Exactly one of stdio (``command``/``args``/``env``) or streamable HTTP
-    (``url``). ``env``, when given, *replaces* the default inherited
-    environment — PATH and friends are gone unless included.
+    (``url``). ``env``, when given (even ``{}``), *replaces* the default
+    inherited environment — PATH and friends are gone unless included.
     """
 
     command: str | None = None
@@ -80,17 +105,19 @@ class McpServer:
     env: Mapping[str, str] | None = None
     url: str | None = None
 
-    def payload(self) -> dict[str, object]:
+    def __post_init__(self) -> None:
         if (self.url is None) == (self.command is None):
             raise ValueError(
                 "McpServer needs exactly one of command (stdio) or url (http)"
             )
+
+    def payload(self) -> dict[str, object]:
         if self.url is not None:
             return {"url": self.url}
         return {
             "command": self.command,
             "args": list(self.args),
-            **({"env": dict(self.env)} if self.env else {}),
+            **({"env": dict(self.env)} if self.env is not None else {}),
         }
 
 
@@ -164,20 +191,14 @@ class Agent:
     pi's models.json uses. Each Agent owns one sidecar process unless
     ``process`` passes an existing :class:`PiProcess` to share.
 
+    Note that each :meth:`run` creates a fresh in-memory pi Agent in the
+    sidecar; ``session_id`` is forwarded to pi/provider (e.g. for prompt
+    caching) and does not persist multi-turn conversation history across runs.
+
     ``audit_dir`` (with ``name``) turns on per-run audit logging: every
     ``run``/``run_skill`` writes one summary JSONL entry — input, output,
     aggregated usage, or the error — to
-    ``<audit_dir>/<name>-<timestamp>.jsonl``.
-
-    Usage::
-
-        agent = Agent(model="dots3-note-prev", provider=PROVIDER,
-                      instructions="Answer in Chinese.",
-                      skills=["/path/to/humanizer"],
-                      mcp_servers=[McpServer(command="python",
-                                             args=["-m", "mydb.mcp_server"])])
-        result = agent.run("hello")
-        print(result.content)
+    ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
     """
 
     def __init__(
@@ -193,24 +214,13 @@ class Agent:
         audit_dir: str | Path | None = None,
         process: PiProcess | None = None,
     ) -> None:
-        if isinstance(instructions, str):
-            base = instructions
-        else:
-            base = "\n".join(instructions) if instructions is not None else None
-        if skills:
-            # Forced injection: skill bodies go straight into the system
-            # prompt, appended after the base instructions.
-            skill_text = "\n\n".join(load_skill(s) for s in skills)
-            base = f"{base}\n\n{skill_text}" if base else skill_text
-        self._instructions = base
+        self._instructions = _build_instructions(instructions, skills)
         self._payload: dict[str, object] = {
             "model": model,
             "provider": dict(provider),
             "sessionId": session_id,
         }
         if mcp_servers:
-            # Validated here (payload() checks shape) so a bad definition
-            # fails at construction, not on first run.
             self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
         self._process = process
         self._owns_process = process is None
@@ -288,15 +298,16 @@ class Agent:
         console: Console | None = None,
     ) -> None:
         """Run a prompt and render it live in the terminal with rich."""
-        printer = RunPrinter(console=console, markdown=markdown)
-        for event in self.run(input, stream=True):
-            printer.handle(event)
+        with RunPrinter(console=console, markdown=markdown) as printer:
+            for event in self.run(input, stream=True):
+                printer.handle(event)
 
     def _ensure_process(self) -> PiProcess:
-        """Spawn the sidecar on first use."""
+        """Spawn the sidecar on first use without caching a failed process."""
         if self._process is None:
-            self._process = PiProcess()
-            self._process.start()
+            proc = PiProcess()
+            proc.start()
+            self._process = proc
         return self._process
 
     def _run_streaming(self, payload: Mapping[str, object]) -> Iterator[RunEvent]:
@@ -338,7 +349,7 @@ class Agent:
     def _write_audit(
         self, input: str, data: Record | None, error: BaseException | None
     ) -> None:
-        """One summary entry per run to ``<audit_dir>/<name>-<ts>.jsonl``.
+        """One summary entry per run to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
 
         Failures are logged and re-raised by the caller — an audit log that
         only remembers successes is not an audit log. Best effort on the
@@ -363,8 +374,10 @@ class Agent:
             )
         try:
             self._audit_dir.mkdir(parents=True, exist_ok=True)
+            safe = _sanitize_audit_name(self._name)
             ts = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
-            (self._audit_dir / f"{self._name}-{ts}.jsonl").write_text(
+            suffix = uuid.uuid4().hex[:6]
+            (self._audit_dir / f"{safe}-{ts}-{suffix}.jsonl").write_text(
                 json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8"
             )
         except OSError as exc:

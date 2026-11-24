@@ -66,7 +66,8 @@ sequenceDiagram
 
 - **stdout 只走协议**。一条 JSON 一个记录，严格 LF 分帧（CRLF 仅在收端容忍）。诊断一律走 stderr——两端的 JSON 解析器都**不许用 readline**，因为它还会按 U+2028/U+2029（JSON 字符串里合法）切行。
 - **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它；Node 侧命令是顺序执行的，但响应天然可能交错，Python 侧用 `id → pending` 表 + `threading.Event` 做异步匹配。
-- **关 stdin 即优雅退出**。sidecar 收到 stdin `end` 就 `exit(0)`。
+- **关 stdin 即优雅退出**。sidecar 收到 stdin `end` 后先等待在途命令排空、关闭已连的 MCP client，再 `exit(0)`。
+- **超时中断**：请求超时时 Python 侧发送带外控制帧 `{"type": "abort", "id": "..."}`（不进命令串行队列），直接触发活跃 `agent.abort()`，避免单个卡死请求堵死后续命令。
 
 ### 记录类型（sidecar → Python）
 
@@ -192,4 +193,4 @@ sequenceDiagram
 
 ## 演进方向
 
-当前是 M2 完成状态：`run()` 一次性返回，`run(stream=True)` 产出流式 `RunEvent`，`print_response()` 用 rich 渲染。M3 的 Python 远程工具靠**反向 RPC**（sidecar 发请求、Python 回响应，仍是 id 关联）。协议不变量（LF 分帧、id 关联、stdout 纯协议）对反向同样成立。
+当前已完成 M1（传输层）、M2（`run` / 流式 `RunEvent` / `print_response` rich 渲染）与 M3（工具经 MCP 接入，见 [工具调用（MCP）](tools-mcp.md)）。后续 M4 关注 steer、多厂商 provider API 分派与结构化输出等能力。
