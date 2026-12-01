@@ -394,3 +394,15 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
     assert "// stale script" not in (tmp_path / "sidecar.mjs").read_text(
         encoding="utf-8"
     )
+
+
+def test_agent_thinking_level_forwarded_and_validated() -> None:
+    agent = Agent(model="m", provider={"id": "p"}, thinking_level="high")
+    assert agent._payload["thinkingLevel"] == "high"
+
+    default_agent = Agent(model="m", provider={"id": "p"})
+    assert "thinkingLevel" not in default_agent._payload
+
+    bad: object = "turbo"
+    with pytest.raises(ValueError, match="invalid thinking_level"):
+        Agent(model="m", provider={"id": "p"}, thinking_level=bad)  # ty: ignore[invalid-argument-type]

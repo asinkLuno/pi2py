@@ -9,7 +9,14 @@ streams them as :class:`RunEvent`, and renders them with rich
 
 from pi2py._install import SidecarInstallError, ensure_sidecar, sidecar_cache_dir
 from pi2py._node import MIN_NODE, NodeNotFoundError, find_node
-from pi2py.agent import Agent, McpServer, RunEvent, RunOutput, load_skill
+from pi2py.agent import (
+    Agent,
+    McpServer,
+    RunEvent,
+    RunOutput,
+    ThinkingLevel,
+    load_skill,
+)
 from pi2py.config import Pi2pyConfig
 from pi2py.render import RunPrinter
 from pi2py.transport import (
@@ -35,6 +42,7 @@ __all__ = [
     "SidecarCommandError",
     "SidecarInstallError",
     "SidecarTimeout",
+    "ThinkingLevel",
     "ensure_sidecar",
     "find_node",
     "load_skill",

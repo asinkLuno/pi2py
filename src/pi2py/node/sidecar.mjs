@@ -197,6 +197,8 @@ function slimAgentEvent(event) {
   };
 }
 
+const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
 let activeRun = null;
 
 const commands = {
@@ -274,12 +276,17 @@ const commands = {
     // so a dead server fails the command without touching the provider.
     const tools = await mcpTools(msg.mcpServers);
 
+    if (msg.thinkingLevel !== undefined && !THINKING_LEVELS.has(msg.thinkingLevel)) {
+      throw new Error(`invalid thinkingLevel: ${msg.thinkingLevel}`);
+    }
+
     const agent = new Agent({
       streamFn: (m, context, options) => models.streamSimple(m, context, options),
       initialState: {
         model,
         ...(msg.instructions ? { systemPrompt: msg.instructions } : {}),
         ...(tools.length > 0 ? { tools } : {}),
+        ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
       },
       ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
     });

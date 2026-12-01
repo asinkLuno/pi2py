@@ -27,6 +27,11 @@ from pi2py.transport import PiProcess, Record
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+_THINKING_LEVELS = frozenset(
+    {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+)
+
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
     """Split leading YAML frontmatter into ``(block, body)``.
@@ -209,17 +214,25 @@ class Agent:
         instructions: str | Sequence[str] | None = None,
         skills: Sequence[str | Path] | None = None,
         mcp_servers: Sequence[McpServer] | None = None,
+        thinking_level: ThinkingLevel | None = None,
         session_id: str | None = None,
         name: str | None = None,
         audit_dir: str | Path | None = None,
         process: PiProcess | None = None,
     ) -> None:
+        if thinking_level is not None and thinking_level not in _THINKING_LEVELS:
+            raise ValueError(
+                f"invalid thinking_level {thinking_level!r}; "
+                f"expected one of {sorted(_THINKING_LEVELS)}"
+            )
         self._instructions = _build_instructions(instructions, skills)
         self._payload: dict[str, object] = {
             "model": model,
             "provider": dict(provider),
             "sessionId": session_id,
         }
+        if thinking_level is not None:
+            self._payload["thinkingLevel"] = thinking_level
         if mcp_servers:
             self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
         self._process = process
