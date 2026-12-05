@@ -12,6 +12,8 @@
 //   * Out-of-band `{ type: "abort", id? }` interrupts an active agent.run.
 //   * Closing stdin drains in-flight commands, closes MCP clients, and exits.
 
+import { randomUUID } from "node:crypto";
+
 const PROTOCOL = 1;
 const MIN_NODE = [22, 19, 0];
 
@@ -56,13 +58,21 @@ function canonicalJson(value) {
 
 // Lazy imports keep `ping` startup light; the pi packages load on first agent use.
 async function loadPi() {
-  const [{ Agent }, piAi, { openAICompletionsApi }] = await Promise.all([
+  const [{ Agent }, piAi, apis] = await Promise.all([
     import("@earendil-works/pi-agent-core"),
     import("@earendil-works/pi-ai"),
     import("@earendil-works/pi-ai/compat"),
   ]);
-  return { Agent, piAi, openAICompletionsApi };
+  return { Agent, piAi, apis };
 }
+
+// Provider entry `api` -> pi-ai stream implementation. Anything pi-ai ships a
+// factory for works here; the entry's models inherit it.
+const API_FACTORIES = {
+  "openai-completions": (apis) => apis.openAICompletionsApi(),
+  "anthropic-messages": (apis) => apis.anthropicMessagesApi(),
+  "openai-responses": (apis) => apis.openAIResponsesApi(),
+};
 
 // --- MCP ------------------------------------------------------------------
 
@@ -226,21 +236,23 @@ const commands = {
   // Run one prompt to completion on a fresh in-process agent.
   //
   // `provider` is a models.json custom-provider entry (id, name, baseUrl,
-  // api, apiKey, compat, models[]); `model` picks one of its model ids.
+  // api, apiKey, sessionHeader, compat, models[]); `model` picks one of its
+  // model ids. `sessionHeader` names a request header that must carry the
+  // session id (opencode-go needs `x-opencode-session`).
   // `mcpServers[]` (command/args/env for stdio, or url for streamable HTTP)
   // are connected and their tools exposed to the agent.
   // With `stream: true`, pi AgentEvents are forwarded as event records
   // (tagged with this request's id) before the response.
   "agent.run": async (msg) => {
-    const { Agent, piAi, openAICompletionsApi } = await loadPi();
+    const { Agent, piAi, apis } = await loadPi();
 
     const entry = msg.provider ?? {};
     if (!entry.id || !entry.baseUrl || !Array.isArray(entry.models)) {
       throw new Error("provider entry needs id, baseUrl and models[]");
     }
     const api = entry.api ?? "openai-completions";
-    if (api !== "openai-completions") {
-      throw new Error(`unsupported provider api: ${api}`);
+    if (!API_FACTORIES[api]) {
+      throw new Error(`unsupported provider api: ${api}; supported: ${Object.keys(API_FACTORIES).join(", ")}`);
     }
 
     const provider = piAi.createProvider({
@@ -261,7 +273,7 @@ const commands = {
         baseUrl: entry.baseUrl,
         ...(entry.compat ? { compat: entry.compat } : {}),
       })),
-      api: openAICompletionsApi(),
+      api: API_FACTORIES[api](apis),
     });
     const models = piAi.createModels();
     models.setProvider(provider);
@@ -280,8 +292,17 @@ const commands = {
       throw new Error(`invalid thinkingLevel: ${msg.thinkingLevel}`);
     }
 
+    // Providers that route by conversation (opencode-go) need the session id
+    // in a header; pi's own catalog wraps them the same way.
+    const sessionId = msg.sessionId ?? randomUUID();
+    const sessionHeaders = entry.sessionHeader ? { [entry.sessionHeader]: sessionId } : null;
+
     const agent = new Agent({
-      streamFn: (m, context, options) => models.streamSimple(m, context, options),
+      streamFn: (m, context, options) =>
+        models.streamSimple(m, context, {
+          ...options,
+          ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
+        }),
       initialState: {
         model,
         ...(msg.instructions ? { systemPrompt: msg.instructions } : {}),

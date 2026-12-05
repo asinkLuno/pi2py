@@ -11,7 +11,7 @@ PROVIDER = {
     "id": "dianxian-note",
     "name": "Diandian Note Prev",
     "baseUrl": "https://example.com/v1",
-    "api": "openai-completions",
+    "api": "openai-completions",  # 或 anthropic-messages / openai-responses
     "apiKey": "ak_...",
     "compat": {
         "supportsStore": False,
@@ -31,6 +31,9 @@ PROVIDER = {
         }
     ],
 }
+
+# 需要按会话路由的 provider（如 opencode-go）再加一行 "sessionHeader": "x-opencode-session"，
+# 它会把 session_id 放进这个请求头。
 
 agent = Agent(model="dots3-note-prev", provider=PROVIDER, instructions="用中文回答。")
 result = agent.run("你好")

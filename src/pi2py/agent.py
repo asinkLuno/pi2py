@@ -193,7 +193,10 @@ class Agent:
 
     ``provider`` is a models.json custom-provider entry (dict with ``id``,
     ``baseUrl``, ``api``, ``apiKey``, ``compat``, ``models``) — the same shape
-    pi's models.json uses. Each Agent owns one sidecar process unless
+    pi's models.json uses. ``api`` picks the stream implementation
+    (``openai-completions``, ``anthropic-messages`` or ``openai-responses``);
+    ``sessionHeader`` names a request header that must carry the session id
+    (``opencode-go`` needs ``x-opencode-session``). Each Agent owns one sidecar process unless
     ``process`` passes an existing :class:`PiProcess` to share.
 
     Note that each :meth:`run` creates a fresh in-memory pi Agent in the
