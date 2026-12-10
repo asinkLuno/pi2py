@@ -32,6 +32,10 @@ class StubProcess:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.closed = False
+        self.started = False
+
+    def start(self) -> None:
+        self.started = True
 
     def request(
         self,
@@ -245,6 +249,9 @@ def test_run_spawns_and_closes_a_process_when_deps_has_none(
 
     assert out
     assert len(spawned) == 1
+    assert spawned[0].started is True
+    assert spawned[0].closed is True
+    assert len(spawned) == 1
     assert spawned[0].closed is True
 
 
@@ -328,8 +335,9 @@ def test_ask_round_trips_through_a_real_sidecar(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(NODE is None, reason="Node.js not available")
-def test_run_starts_the_sidecar_it_spawns(tmp_path: Path) -> None:
+def test_run_starts_the_sidecar_it_spawns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """deps 没给 process 时，Flow.run 自己起的 sidecar 要真的 start——只造不 start 会死在第一个请求上。"""
     (tmp_path / "sidecar.mjs").write_text(SIDECAR, encoding="utf-8")
+    monkeypatch.setattr("pi2py.flow.PiProcess", lambda: PiProcess(sidecar_dir=tmp_path))
     out = make_flow().run(Draft(goal="hello"), deps=PiDeps(model="m", provider={}), verbose=False)
     assert out == "sidecar:sidecar:hello"
