@@ -9,39 +9,12 @@ unwritable audit dir never loses a finished model call (stderr
 complaint instead).
 """
 
-import os
 import sys
 from pathlib import Path
 
-from pi2py import Agent, McpServer
+from _provider import MODEL, PROVIDER
 
-# models.json custom-provider entry (set PI2PY_TEST_API_KEY in env)
-PROVIDER: dict = {
-    "id": "dianxian-note",
-    "name": "Diandian Note Prev",
-    "baseUrl": os.environ.get(
-        "PI2PY_TEST_BASE_URL", "https://note3-prev-api.askdiandian.com/v1"
-    ),
-    "api": "openai-completions",
-    "apiKey": os.environ.get("PI2PY_TEST_API_KEY", ""),
-    "compat": {
-        "supportsStore": False,
-        "supportsDeveloperRole": False,
-        "supportsReasoningEffort": False,
-        "maxTokensField": "max_tokens",
-    },
-    "models": [
-        {
-            "id": "dots3-note-prev",
-            "name": "Dots3 Note Prev",
-            "reasoning": True,
-            "input": ["text"],
-            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-            "contextWindow": 128000,
-            "maxTokens": 16384,
-        }
-    ],
-}
+from pi2py import Agent, McpServer
 
 # The repo's test MCP server (an `add` tool); point this at your own.
 TEST_MCP_SERVER = str(
@@ -51,7 +24,7 @@ TEST_MCP_SERVER = str(
 
 def main() -> None:
     agent = Agent(
-        model="dots3-note-prev",
+        model=MODEL,
         provider=PROVIDER,
         instructions=["Answer in Chinese.", "Keep it to one sentence."],
         name="compute",
