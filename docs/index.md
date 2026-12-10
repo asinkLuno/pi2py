@@ -53,6 +53,7 @@ for event in agent.run("你好", stream=True):
 
 - [Sidecar 机制](sidecar.md) — 架构总览、首次安装、Node 发现、JSONL 协议与生命周期
 - [工具调用（MCP）](tools-mcp.md) — 为什么不做反向 RPC、MCP 路线架构、agno 迁移映射
+- [流程编排（pydantic-graph）](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化
 
 ## 构建文档
 
