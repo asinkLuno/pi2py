@@ -20,3 +20,8 @@ site/
 
 # Example run artifacts
 logs/
+
+# Metrics tooling (crapper / mutator / coverage)
+.metrics/
+.coverage
+coverage.lcov
