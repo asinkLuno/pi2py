@@ -209,7 +209,9 @@ class Flow[StateT, OutT]:
             raise TypeError("Flow.run needs deps=PiDeps(model=..., provider=...)")
         owns_process = deps.process is None
         if owns_process:
-            deps = replace(deps, process=PiProcess())
+            proc = PiProcess()
+            proc.start()
+            deps = replace(deps, process=proc)
         try:
             return _drive(
                 graph,

@@ -287,34 +287,34 @@ def test_quiet_run_prints_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out == ""
 
 
+SIDECAR = """
+const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => {
+  buf += c;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    send({
+      type: "response",
+      id: msg.id,
+      success: true,
+      data: { content: "sidecar:" + msg.input, messages: [] },
+    });
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+send({ type: "ready", protocol: 1, node: process.version });
+"""
+
+
 @pytest.mark.skipif(NODE is None, reason="Node.js not available")
 def test_ask_round_trips_through_a_real_sidecar(tmp_path: Path) -> None:
-    (tmp_path / "sidecar.mjs").write_text(
-        """
-        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
-        let buf = "";
-        process.stdin.setEncoding("utf8");
-        process.stdin.on("data", (c) => {
-          buf += c;
-          let i;
-          while ((i = buf.indexOf("\\n")) >= 0) {
-            const line = buf.slice(0, i).trim();
-            buf = buf.slice(i + 1);
-            if (!line) continue;
-            const msg = JSON.parse(line);
-            send({
-              type: "response",
-              id: msg.id,
-              success: true,
-              data: { content: "sidecar:" + msg.input, messages: [] },
-            });
-          }
-        });
-        process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
-        """,
-        encoding="utf-8",
-    )
+    (tmp_path / "sidecar.mjs").write_text(SIDECAR, encoding="utf-8")
     proc = PiProcess(sidecar_dir=tmp_path)
     proc.start()
     try:
@@ -324,4 +324,12 @@ def test_ask_round_trips_through_a_real_sidecar(tmp_path: Path) -> None:
         proc.close()
 
     assert state.plan == "sidecar:hello"
+    assert out == "sidecar:sidecar:hello"
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js not available")
+def test_run_starts_the_sidecar_it_spawns(tmp_path: Path) -> None:
+    """deps 没给 process 时，Flow.run 自己起的 sidecar 要真的 start——只造不 start 会死在第一个请求上。"""
+    (tmp_path / "sidecar.mjs").write_text(SIDECAR, encoding="utf-8")
+    out = make_flow().run(Draft(goal="hello"), deps=PiDeps(model="m", provider={}), verbose=False)
     assert out == "sidecar:sidecar:hello"
