@@ -133,21 +133,36 @@ class Flow[StateT, OutT]:
         return self
 
     def build(self) -> Graph[StateT, PiDeps, Any, OutT]:
-        """Wire the graph (idempotent) and return it."""
-        if self._graph is not None:
-            return self._graph
+        """Wire the graph from its first node (idempotent) and return it."""
+        if self._graph is None:
+            self._graph = self._wire(self._first())
+        return self._graph
+
+    def _first(self) -> type[BaseNode[StateT, PiDeps, Any]]:
         if not self._nodes:
             raise ValueError("Flow has no nodes; call flow.add(...) first")
+        return self._nodes[0]
+
+    def _wire(
+        self, entry: type[BaseNode[StateT, PiDeps, Any]]
+    ) -> Graph[StateT, PiDeps, Any, OutT]:
+        """Build the graph with ``[*] --> entry``.
+
+        pydantic-graph only accepts an ``inputs`` node that sits right after
+        the start node, so resuming elsewhere means wiring the start edge to
+        that node; every other edge comes from the return annotations. The
+        nodes before ``entry`` are then unreachable from the start on purpose,
+        so structure validation is dropped unless ``entry`` is the first node.
+        """
         builder = GraphBuilder(
             name=self._name,
             state_type=self._state_type,
             deps_type=PiDeps,
             output_type=self._output_type,
         )
-        builder.add_edge(builder.start_node, cast(Any, self._nodes[0]))
+        builder.add_edge(builder.start_node, cast(Any, entry))
         builder.add_reachable(*self._nodes)
-        self._graph = builder.build()
-        return self._graph
+        return builder.build(validate_graph_structure=entry is self._first())
 
     def render(
         self,
@@ -177,6 +192,7 @@ class Flow[StateT, OutT]:
         deps: PiDeps | None = None,
         verbose: bool = True,
         console: Console | None = None,
+        entry: BaseNode[StateT, PiDeps, Any] | None = None,
     ) -> OutT:
         """Run the flow to its ``End`` and return its data.
 
@@ -184,8 +200,11 @@ class Flow[StateT, OutT]:
         is spawned for the run and closed afterwards, so every node shares one
         process. ``verbose`` prints ``▸ Node`` per step with a spinner while
         the model works — a flow is mostly waiting, and silence looks hung.
+        ``entry`` starts at that node instead of the first one, skipping what
+        precedes it — for resuming a flow whose earlier steps already ran.
         """
-        graph = self.build()
+
+        graph = self.build() if entry is None else self._wire(type(entry))
         if deps is None:
             raise TypeError("Flow.run needs deps=PiDeps(model=..., provider=...)")
         owns_process = deps.process is None
@@ -196,7 +215,7 @@ class Flow[StateT, OutT]:
                 graph,
                 state,
                 deps,
-                self._nodes[0](),
+                entry if entry is not None else self._nodes[0](),
                 console=console or Console(quiet=not verbose),
             )
         finally:

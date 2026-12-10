@@ -137,6 +137,21 @@ def test_run_returns_end_data_and_state_carries_the_chain() -> None:
     assert state.rounds == 2
 
 
+def test_run_enters_at_the_given_node_and_skips_what_precedes_it() -> None:
+    """Resume mid-flow: the graph is still wired in full, execution starts late."""
+    proc = StubProcess()
+    state = Draft(goal="ship a flow")
+
+    out = make_flow().run(state, deps=deps(proc), verbose=False, entry=Code())
+
+    assert state.plan == ""  # Plan never ran
+    assert [r["input"] for r in proc.requests] == [
+        "",
+        "",
+    ]  # Code twice, Plan zero times
+    assert out == "echo:"
+
+
 def test_ask_shares_one_process_and_forwards_deps_settings() -> None:
     proc = StubProcess()
 
