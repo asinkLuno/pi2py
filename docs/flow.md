@@ -54,7 +54,7 @@ code = flow.run(
 | --- | --- |
 | `add(*nodes)` | 注册节点，**第一个**是入口 |
 | `render(title=..., path=..., direction=...)` | 出 Mermaid；给 `path` 时写文件（`.mmd`），`direction` 支持 `TB`/`LR`/`RL`/`BT` |
-| `run(state, deps=..., verbose=True)` | 同步跑到底，返回 `End` 的数据 |
+| `run(state, deps=..., verbose=True, entry=None)` | 同步跑到底，返回 `End` 的数据；`entry=Node()` 从这一步接着跑，前面的节点跳过 |
 
 ## 共享 sidecar
 
