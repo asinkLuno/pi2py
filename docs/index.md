@@ -91,7 +91,7 @@ sidecar 会并发执行互不依赖的 run（不同 session 或无 session），
 - [Sidecar 机制](sidecar.md) — 架构总览、首次安装、Node 发现、JSONL 协议与生命周期
 - [工具调用（MCP）](tools-mcp.md) — 为什么不做反向 RPC、MCP 路线架构、agno 迁移映射
 - [流程编排（pydantic-graph）](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化
-- [框架 API 速查](framework-api.md) — 配置三层合并、JSONL Session、CLI
+- [框架 API 速查](framework-api.md) — 配置两层合并、JSONL Session、CLI
 
 ## 构建文档
 

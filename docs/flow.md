@@ -76,11 +76,11 @@ code = flow.run(
 
 `▸ 名字` 带 spinner 一直转到该节点结束，名字后面是耗时；`verbose=False` 静音。这行日志来自 `Flow.run` 自己按 task 步进（`graph.iter()` + `run.next()`），不是 pydantic-graph 的埋点——一个 flow 大半时间在等模型，不打印就跟卡死一样。
 
-## 三层参数配置与 Session 记录
+## 两层参数配置与 Session 记录
 
-不同节点可以指定不同模型与推理档位，且业务节点代码不用动。三层优先级从低到高：
-全局默认（`pi2py.toml` 的 `[defaults]` 或 `PiDeps` 字段）→ 节点级（`[nodes.<Name>]` 或
-`PiDeps.node_configs`）→ CLI 运行时覆盖（`pi2py run --set Plan.thinking=max`）。
+不同节点可以指定不同模型与推理档位，且业务节点代码不用动。两层优先级从低到高：
+flow 级（`PiDeps` 字段）→ 节点级（`[nodes.<Name>]` 或 `PiDeps.node_configs`）；
+`ask()` 的显式参数最高。
 
 ```toml
 # pi2py.toml
@@ -89,19 +89,19 @@ name = "plan-code-review"
 max_rounds = 2
 session_dir = "logs/sessions"
 
-[defaults]
-provider = "dianxian-note"
-model = "dots3-note-prev"
-thinking_level = "medium"
+[providers.dianxian-note]
+baseUrl = "https://api.example.com/v1"
 
 [nodes.Review]
+provider = "dianxian-note"
 model = "dots3-note-fast"
 thinking_level = "low"
 ```
 
 `PiDeps(node_configs={"Review": NodeConfig(model="dots3-note-fast", thinking_level="low")})`
-等价于 `[nodes.Review]`。`model` 支持 `provider_id/model_id` 简写；非法
-`thinking_level` 在加载和 `--set` 时都会报 `ValueError`。
+等价于 `[nodes.Review]`。`[providers.<id>]` 定义命名 provider（pi 的 models.json 结构），
+节点里 `provider = "<id>"` 在加载时解析成完整配置，未知 id 与非法 `thinking_level`
+都在加载时报 `ValueError`。
 
 `session_dir` 设置后每次运行追加写一个独立 `.jsonl`
 （`<时间戳>_<流程名>_<6位hex>.jsonl`）：第 1 行会话头、每节点一行 `step`
