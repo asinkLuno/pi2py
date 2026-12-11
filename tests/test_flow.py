@@ -18,6 +18,7 @@ from pydantic_graph import BaseNode, End
 from rich.console import Console
 
 from pi2py import flow as pi2py_flow
+from pi2py.config import NodeConfig
 from pi2py.flow import Flow, PiDeps, ask
 from pi2py.transport import PiProcess
 
@@ -190,6 +191,50 @@ def test_ask_overrides_one_setting_without_losing_the_others() -> None:
     assert request["instructions"] == "answer briefly"
     assert request["thinkingLevel"] == "high"
     assert request["model"] == "m1"
+
+class Loud(BaseNode[Draft, PiDeps, str]):
+    async def run(self, ctx) -> End[str]:
+        return End(ask(ctx, "hi", node="Loud").content)
+
+
+def test_node_config_overrides_the_flow_defaults() -> None:
+    proc = StubProcess()
+    flow = Flow(state_type=Draft, output_type=str).add(Loud)
+    loud_deps = PiDeps(
+        model="m1",
+        provider={"id": "p"},
+        process=cast("Any", proc),
+        node_configs={
+            "Loud": NodeConfig(model="m2", provider={"id": "q"}, thinking_level="high")
+        },
+    )
+
+    flow.run(Draft(goal="g"), deps=loud_deps, verbose=False)
+
+    (request,) = proc.requests
+    assert request["model"] == "m2"
+    assert request["provider"]["id"] == "q"
+    assert request["thinkingLevel"] == "high"
+
+
+def test_ask_explicit_argument_beats_the_node_config() -> None:
+    class Shouty(BaseNode[Draft, PiDeps, str]):
+        async def run(self, ctx) -> End[str]:
+            return End(ask(ctx, "hi", node="Shouty", thinking_level="max").content)
+
+    proc = StubProcess()
+    flow = Flow(state_type=Draft, output_type=str).add(Shouty)
+    shouty_deps = PiDeps(
+        model="m1",
+        provider={"id": "p"},
+        process=cast("Any", proc),
+        node_configs={"Shouty": NodeConfig(thinking_level="low")},
+    )
+
+    flow.run(Draft(goal="g"), deps=shouty_deps, verbose=False)
+
+    (request,) = proc.requests
+    assert request["thinkingLevel"] == "max"
 
 
 def test_ask_prefers_the_call_argument_over_the_deps_value(

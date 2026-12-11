@@ -121,7 +121,6 @@ def test_cli_inspect_renders_panel_table_and_tree(tmp_path: Path, capsys: Any) -
     out = capsys.readouterr().out
     assert code == 0
     assert "demo · smoke" in out
-    assert "overrides: none" in out
     assert "Plan" in out
     assert "Code" in out
     assert "→ Code" in out

@@ -23,7 +23,6 @@ def _recorder(tmp_path: Path) -> JsonlSessionRecorder:
         task="demo",
         model="dots3-note-prev",
         default_thinking_level="medium",
-        runtime_overrides=["Plan.thinking=max"],
     )
 
 
@@ -48,7 +47,7 @@ def test_first_line_is_session_header(tmp_path: Path) -> None:
     assert header["task"] == "demo"
     assert header["model"] == "dots3-note-prev"
     assert header["defaultThinkingLevel"] == "medium"
-    assert header["runtimeOverrides"] == ["Plan.thinking=max"]
+
     assert isinstance(header["startedAt"], int)
     # <YYYYMMDD-ish timestamp>_<safe_flow>_<6hex>.jsonl
     stem = rec.path.stem
