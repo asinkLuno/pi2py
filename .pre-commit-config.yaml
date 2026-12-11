@@ -21,7 +21,7 @@ repos:
         require_serial: true
       - id: vulture
         name: vulture
-        entry: scripts/hooks/run.sh uv run vulture src/pi2py --ignore-names 'content,run_skill,print_response,add,node_version,exit_code,alive,model_config,exc_info,usage'
+        entry: scripts/hooks/run.sh uv run vulture src/pi2py --ignore-names 'content,run_skill,print_response,add,node_version,exit_code,alive,model_config,exc_info,usage,steer,continue_run,clear_session,new_messages,elapsed_ms'
         language: system
         types: [python]
         pass_filenames: false
@@ -33,6 +33,6 @@ repos:
         pass_filenames: false
       - id: mdformat
         name: mdformat
-        entry: scripts/hooks/run.sh uv run mdformat --force-exclude
+        entry: scripts/hooks/run.sh uv run mdformat
         language: system
         types: [markdown]
