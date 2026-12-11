@@ -247,6 +247,8 @@ def resolve_node_config(
     thinking = merged.thinking_level
     if thinking is None:
         thinking = fallback_thinking_level
+    else:
+        thinking = _check_thinking(thinking, f"--set {node_name}.thinking")
     return EffectiveStepConfig(
         provider_id=provider_id,
         model=model if model is not None else fallback_model,
