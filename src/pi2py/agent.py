@@ -206,7 +206,89 @@ def _ame_delta(raw: Mapping[str, object], event_type: str, kind: str) -> str:
     return ""
 
 
-class Agent:
+def _run_output(data: Record, started: float) -> RunOutput:
+    """Build a :class:`RunOutput` from an ``agent.run`` response record."""
+    messages = _as_message_list(data.get("messages"))
+    return RunOutput(
+        content=str(data.get("content", "")),
+        usage=_total_usage(messages) or None,
+        messages=messages,
+        new_messages=_as_message_list(data.get("newMessages")),
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+    )
+
+
+class _AgentCore:
+    """State shared by :class:`Agent` and :class:`AsyncAgent`.
+
+    One place for constructor validation and the ``agent.run`` payload built
+    from it, so the sync and async facades cannot drift apart. Subclasses own
+    the transport-specific process handle and the run methods.
+    """
+
+    _instructions: str | None
+    _payload: dict[str, object]
+    _run_timeout: float | None
+    _name: str
+    _audit_dir: Path | None
+    _owns_process: bool
+
+    def _init_core(
+        self,
+        *,
+        model: str,
+        provider: Mapping[str, object],
+        instructions: str | Sequence[str] | None,
+        skills: Sequence[str | Path] | None,
+        mcp_servers: Sequence[McpServer] | None,
+        thinking_level: ThinkingLevel | None,
+        session_id: str | None,
+        persist_session: bool,
+        run_timeout: float | None,
+        name: str | None,
+        audit_dir: str | Path | None,
+        owns_process: bool,
+    ) -> None:
+        if thinking_level is not None and thinking_level not in _THINKING_LEVELS:
+            raise ValueError(
+                f"invalid thinking_level {thinking_level!r}; "
+                f"expected one of {sorted(_THINKING_LEVELS)}"
+            )
+        if persist_session and session_id is None:
+            raise ValueError("persist_session=True needs a session_id")
+        if run_timeout is not None and run_timeout <= 0:
+            raise ValueError("run_timeout must be positive when given")
+        self._instructions = _build_instructions(instructions, skills)
+        self._payload = {
+            "model": model,
+            "provider": dict(provider),
+            "sessionId": session_id,
+        }
+        if persist_session:
+            self._payload["persistSession"] = True
+        if run_timeout is not None:
+            self._payload["timeoutSeconds"] = run_timeout
+        if thinking_level is not None:
+            self._payload["thinkingLevel"] = thinking_level
+        if mcp_servers:
+            self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
+        self._run_timeout = run_timeout
+        self._owns_process = owns_process
+        self._name = name or "run"
+        self._audit_dir = Path(audit_dir) if audit_dir is not None else None
+
+    def _wait_timeout(self) -> float | None:
+        """Transport wait budget: the watchdog fires first, then a short
+        grace period for the aborted run's error response to arrive."""
+        return None if self._run_timeout is None else self._run_timeout + _WATCHDOG_GRACE
+
+    def _with_skill(self, body: str) -> str:
+        """Base instructions with a skill body forced after them."""
+        base = self._instructions
+        return f"{base}\n\n{body}" if base else body
+
+
+class Agent(_AgentCore):
     """A pi agent bound to one provider + model.
 
     ``provider`` is a models.json custom-provider entry (dict with ``id``,
@@ -248,34 +330,21 @@ class Agent:
         audit_dir: str | Path | None = None,
         process: PiProcess | None = None,
     ) -> None:
-        if thinking_level is not None and thinking_level not in _THINKING_LEVELS:
-            raise ValueError(
-                f"invalid thinking_level {thinking_level!r}; "
-                f"expected one of {sorted(_THINKING_LEVELS)}"
-            )
-        if persist_session and session_id is None:
-            raise ValueError("persist_session=True needs a session_id")
-        if run_timeout is not None and run_timeout <= 0:
-            raise ValueError("run_timeout must be positive when given")
-        self._instructions = _build_instructions(instructions, skills)
-        self._payload: dict[str, object] = {
-            "model": model,
-            "provider": dict(provider),
-            "sessionId": session_id,
-        }
-        if persist_session:
-            self._payload["persistSession"] = True
-        if run_timeout is not None:
-            self._payload["timeoutSeconds"] = run_timeout
-        if thinking_level is not None:
-            self._payload["thinkingLevel"] = thinking_level
-        if mcp_servers:
-            self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
-        self._run_timeout = run_timeout
         self._process = process
-        self._owns_process = process is None
-        self._name = name or "run"
-        self._audit_dir = Path(audit_dir) if audit_dir is not None else None
+        self._init_core(
+            model=model,
+            provider=provider,
+            instructions=instructions,
+            skills=skills,
+            mcp_servers=mcp_servers,
+            thinking_level=thinking_level,
+            session_id=session_id,
+            persist_session=persist_session,
+            run_timeout=run_timeout,
+            name=name,
+            audit_dir=audit_dir,
+            owns_process=process is None,
+        )
 
     @overload
     def run(self, input: str, *, stream: Literal[False] = ...) -> RunOutput: ...
@@ -315,8 +384,7 @@ class Agent:
         are unaffected.
         """
         body = load_skill(skill)
-        base = self._instructions
-        return self._run(f"{base}\n\n{body}" if base else body, input, stream)
+        return self._run(self._with_skill(body), input, stream)
 
     def clear_session(self) -> bool:
         """Drop this agent's resident session in the sidecar.
@@ -348,22 +416,7 @@ class Agent:
             self._write_audit(input, None, exc)
             raise
         self._write_audit(input, data, None)
-        return self._output(data, started)
-
-    def _wait_timeout(self) -> float | None:
-        """Transport wait budget: the watchdog fires first, then a short
-        grace period for the aborted run's error response to arrive."""
-        return None if self._run_timeout is None else self._run_timeout + _WATCHDOG_GRACE
-
-    def _output(self, data: Record, started: float) -> RunOutput:
-        messages = _as_message_list(data.get("messages"))
-        return RunOutput(
-            content=str(data.get("content", "")),
-            usage=_total_usage(messages) or None,
-            messages=messages,
-            new_messages=_as_message_list(data.get("newMessages")),
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-        )
+        return _run_output(data, started)
 
     def print_response(
         self,

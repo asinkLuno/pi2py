@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self, overload
 
 from pi2py.agent import (
@@ -26,9 +25,8 @@ from pi2py.agent import (
     RunEvent,
     RunOutput,
     ThinkingLevel,
-    _as_message_list,
-    _build_instructions,
-    _total_usage,
+    _AgentCore,
+    _run_output,
     load_skill,
     write_audit,
 )
@@ -37,13 +35,14 @@ from pi2py.render import RunPrinter
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+    from pathlib import Path
 
     from rich.console import Console
 
     from pi2py.transport import Record
 
 
-class AsyncAgent:
+class AsyncAgent(_AgentCore):
     """Async twin of :class:`pi2py.agent.Agent` — see its docstring for the
     shared semantics (provider shape, sessions, audit, timeouts). Only the
     execution model differs: everything here is a coroutine or async
@@ -66,42 +65,21 @@ class AsyncAgent:
         audit_dir: str | Path | None = None,
         process: AsyncPiProcess | None = None,
     ) -> None:
-        if thinking_level is not None and thinking_level not in {
-            "off",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-        }:
-            raise ValueError(
-                f"invalid thinking_level {thinking_level!r}; "
-                f"expected one of {sorted({'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'})}"
-            )
-        if persist_session and session_id is None:
-            raise ValueError("persist_session=True needs a session_id")
-        if run_timeout is not None and run_timeout <= 0:
-            raise ValueError("run_timeout must be positive when given")
-        self._instructions = _build_instructions(instructions, skills)
-        self._payload: dict[str, object] = {
-            "model": model,
-            "provider": dict(provider),
-            "sessionId": session_id,
-        }
-        if persist_session:
-            self._payload["persistSession"] = True
-        if run_timeout is not None:
-            self._payload["timeoutSeconds"] = run_timeout
-        if thinking_level is not None:
-            self._payload["thinkingLevel"] = thinking_level
-        if mcp_servers:
-            self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
-        self._run_timeout = run_timeout
         self._process = process
-        self._owns_process = process is None
-        self._name = name or "run"
-        self._audit_dir = Path(audit_dir) if audit_dir is not None else None
+        self._init_core(
+            model=model,
+            provider=provider,
+            instructions=instructions,
+            skills=skills,
+            mcp_servers=mcp_servers,
+            thinking_level=thinking_level,
+            session_id=session_id,
+            persist_session=persist_session,
+            run_timeout=run_timeout,
+            name=name,
+            audit_dir=audit_dir,
+            owns_process=process is None,
+        )
 
     @overload
     def run(
@@ -141,12 +119,7 @@ class AsyncAgent:
     ) -> Coroutine[Any, Any, RunOutput] | AsyncIterator[RunEvent]:
         """``/skill:name input`` equivalent — see :meth:`Agent.run_skill`."""
         body = load_skill(skill)
-        base = self._instructions
-        payload = {
-            **self._payload,
-            "instructions": f"{base}\n\n{body}" if base else body,
-            "input": input,
-        }
+        payload = {**self._payload, "instructions": self._with_skill(body), "input": input}
         if stream:
             return self._run_streaming(payload)
         return self._run(payload)
@@ -188,23 +161,7 @@ class AsyncAgent:
             write_audit(self._audit_dir, self._name, str(payload.get("input", "")), None, exc)
             raise
         write_audit(self._audit_dir, self._name, str(payload.get("input", "")), data, None)
-        messages = _as_message_list(data.get("messages"))
-        return RunOutput(
-            content=str(data.get("content", "")),
-            usage=_total_usage(messages) or None,
-            messages=messages,
-            new_messages=_as_message_list(data.get("newMessages")),
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-        )
-
-    def _wait_timeout(self) -> float | None:
-        """Transport wait budget: the watchdog fires first, then a short
-        grace period for the aborted run's error response to arrive."""
-        return (
-            None
-            if self._run_timeout is None
-            else self._run_timeout + 10.0  # _WATCHDOG_GRACE, agent.py
-        )
+        return _run_output(data, started)
 
     async def _ensure_process(self) -> AsyncPiProcess:
         """Spawn the sidecar on first use without caching a failed process."""
