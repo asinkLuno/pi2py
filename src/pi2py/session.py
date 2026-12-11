@@ -81,7 +81,7 @@ class JsonlSessionRecorder:
         task: str = "",
         model: str = "",
         default_thinking_level: str = "default",
-        runtime_overrides: list[str] | tuple[str, ...] = (),
+
         clock: Any = datetime.now,
     ) -> None:
         session_dir = Path(session_dir)
@@ -99,7 +99,7 @@ class JsonlSessionRecorder:
             "task": task,
             "model": model,
             "defaultThinkingLevel": default_thinking_level,
-            "runtimeOverrides": list(runtime_overrides),
+
             "startedAt": started_at,
         }
         self._seq = 0

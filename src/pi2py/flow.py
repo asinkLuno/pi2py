@@ -28,18 +28,14 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from rich.console import Console
 
 from pi2py.agent import Agent, McpServer, RunOutput, ThinkingLevel
-from pi2py.config import (
-    DEFAULT_THINKING_LEVELS,
-    NodeConfig,
-    parse_runtime_overrides,
-    resolve_node_config,
-)
 from pi2py.render_flow import summary_line
 from pi2py.session import JsonlSessionRecorder
 from pi2py.transport import PiProcess
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from pi2py.config import NodeConfig
 
 try:
     from pydantic_graph import BaseNode, Graph, GraphBuilder, GraphRunContext
@@ -73,10 +69,9 @@ class PiDeps:
     """Flow-wide pi configuration, shared by every node.
 
     ``model``/``provider`` are what :class:`Agent` takes (``provider`` is a
-    models.json custom-provider entry). Every field can be overridden per
-    :func:`ask` call; the agent settings that are not overridden fall back to
-    these. ``node_configs`` (layer 2) and ``runtime_overrides`` (layer 3)
-    sit on top of these defaults — see :func:`~pi2py.config.resolve_node_config`.
+    models.json custom-provider entry) — the defaults every node falls back
+    to. ``node_configs`` holds per-node :class:`NodeConfig` overrides on top
+    of them, and explicit :func:`ask` arguments sit above both.
     """
 
     model: str
@@ -86,12 +81,8 @@ class PiDeps:
     thinking_level: ThinkingLevel | None = None
     mcp_servers: Sequence[McpServer] | None = None
     audit_dir: str | Path | None = None
-    providers: Mapping[str, Mapping[str, object]] | None = None
-    """Named provider registry (models.json entries), keyed by provider id."""
     node_configs: Mapping[str, NodeConfig] | None = None
-    """Layer-2 per-node config: ``{"Plan": NodeConfig(thinking_level="high")}``."""
-    runtime_overrides: Sequence[str] = ()
-    """Layer-3 ``--set`` strings, e.g. ``("Plan.thinking=max",)``."""
+    """Per-node config: ``{"Plan": NodeConfig(thinking_level="high")}``."""
     session_dir: str | Path | None = None
     """When set, every ``Flow.run`` records one JSONL session file there."""
     on_step: Callable[[dict[str, Any]], None] | None = None
@@ -119,10 +110,10 @@ def ask(
     worth passing (it defaults to ``"run"``).
 
     ``node`` names the flow node this call belongs to (defaults to ``name``);
-    it selects the layer-2/layer-3 config for this step and is what the
-    session log's ``node`` field records. Explicit ``model``/``provider``/
-    ``thinking_level`` arguments win over every config layer.
-
+    ``node`` names the flow node this call belongs to (defaults to ``name``);
+    it selects the per-node config for this step and is what the session
+    log's ``node`` field records. Explicit ``model``/``provider``/
+    ``thinking_level`` arguments win over both config layers.
     When ``ctx.deps.session_dir`` is set the call is recorded as one ``step``
     line — effective config, timing, usage, transition — and ``on_step``
     fires with the record.
@@ -134,36 +125,12 @@ def ask(
             "pass Flow.run(..., deps=PiDeps(model=..., provider=...))"
         )
     node_name = node or name or "run"
-    overrides = parse_runtime_overrides(deps.runtime_overrides)
-    effective = resolve_node_config(
-        node_name,
-        defaults=NodeConfig(
-            provider=str(deps.provider.get("id", "default")),
-            model=deps.model,
-            thinking_level=deps.thinking_level or "default",
-        ),
-        node_configs=dict(deps.node_configs or {}),
-        runtime_overrides=overrides,
-    )
+    cfg = (deps.node_configs or {}).get(node_name) if deps.node_configs else None
 
-    # Explicit ask() arguments sit above every config layer.
-    cfg_model = model or effective.model or deps.model
-    cfg_provider = provider
-    if cfg_provider is None:
-        provider_id = effective.provider_id
-        if provider_id and str(deps.provider.get("id", "")) != provider_id:
-            named = (deps.providers or {}).get(provider_id)
-            cfg_provider = dict(named) if named else deps.provider
-        else:
-            cfg_provider = deps.provider
-    cfg_thinking = thinking_level
-    if cfg_thinking is None:
-        raw_level = effective.thinking_level
-        if raw_level in DEFAULT_THINKING_LEVELS:
-            cfg_thinking = cast("ThinkingLevel", raw_level)
-        else:
-            cfg_thinking = deps.thinking_level
-
+    # Explicit ask() arguments sit above the node config, which sits above the flow defaults.
+    cfg_model = model or (cfg.model if cfg else None) or deps.model
+    cfg_provider = provider or (cfg.provider if cfg else None) or deps.provider
+    cfg_thinking = thinking_level or (cfg.thinking_level if cfg else None) or deps.thinking_level
     started_at = _now_ms()
     recorder = _current_recorder.get()
     error: BaseException | None = None
@@ -175,7 +142,7 @@ def ask(
             instructions=instructions,
             skills=skills,
             mcp_servers=mcp_servers if mcp_servers is not None else deps.mcp_servers,
-            thinking_level=cfg_thinking if isinstance(cfg_thinking, str) else None,
+            thinking_level=cfg_thinking,
             name=name,
             audit_dir=audit_dir or deps.audit_dir,
             process=deps.process,
@@ -195,9 +162,9 @@ def ask(
                 started_at=started_at,
                 finished_at=finished_at,
                 effective_config={
-                    "providerId": effective.provider_id,
+                    "providerId": str(cfg_provider.get("id", "default")),
                     "model": cfg_model,
-                    "thinkingLevel": (cfg_thinking if isinstance(cfg_thinking, str) else "default"),
+                    "thinkingLevel": cfg_thinking or "default",
                 },
                 transition=_current_transition.get(""),
                 instructions=(
@@ -340,7 +307,7 @@ class Flow[StateT, OutT]:
                 flow_name=self._name or "flow",
                 model=deps.model,
                 default_thinking_level=deps.thinking_level or "default",
-                runtime_overrides=list(deps.runtime_overrides),
+
             )
             token = _current_recorder.set(recorder)
         run_console = console or Console(quiet=not verbose)

@@ -35,14 +35,6 @@ def _build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run a flow (module:Flow or script path)")
     run.add_argument("target", help="module:Flow or a python script path")
     run.add_argument("--config", default="pi2py.toml", help="pi2py.toml path")
-    run.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="Node.field=value",
-        help="runtime override (repeatable)",
-    )
     run.add_argument("--session-dir", default=None, help="override session_dir")
     run.add_argument("--quiet", action="store_true", help="suppress step output")
 
@@ -89,10 +81,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         deps = PiDeps(
             model=getattr(flow, "model", ""),
             provider=provider,
-            runtime_overrides=tuple(args.sets),
+
             session_dir=args.session_dir or (cfg.session_dir if cfg else None),
             node_configs=cfg.nodes if cfg else None,
-            providers=cfg.providers if cfg else None,
+
         )
     from pi2py.flow import Flow
 
@@ -173,8 +165,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             f" {end.get('rounds', 0)} rounds\n"
             f"slowest: {detail.slowest_node or '-'} ·"
             f" token-heaviest: {detail.token_heaviest_node or '-'} ·"
-            f" status: {end.get('status', 'running')}\n"
-            f"overrides: {detail.header.get('runtimeOverrides', []) or 'none'}",
+            f" status: {end.get('status', 'running')}",
             title=path.name,
         )
     )
