@@ -11,6 +11,7 @@ import asyncio
 import os
 import shutil
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,10 @@ from pi2py import (
     AsyncAgent,
     AsyncPiProcess,
     McpServer,
+    RunOutput,
     SidecarTimeout,
 )
+from pi2py.transport import Record
 
 pytestmark_transport = pytest.mark.skipif(
     shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
@@ -109,7 +112,7 @@ class FakeAsyncProcess:
     """Captures requests; replays a canned agent.run response."""
 
     def __init__(self, response: dict | None = None, events: list[dict] | None = None):
-        self.calls: list[tuple[str, dict, float | None]] = []
+        self.calls: list[tuple[str, dict[str, object], float | None]] = []
         self._response = response or {"content": "ok"}
         self._events = events or []
         self.alive = True
@@ -117,12 +120,12 @@ class FakeAsyncProcess:
     async def request(
         self,
         command: str,
-        payload: dict,
+        payload: Mapping[str, object] | None = None,
         *,
         timeout: float | None = None,  # noqa: ASYNC109
         on_event: Any = None,
-    ) -> dict:
-        self.calls.append((command, payload, timeout))
+    ) -> Record:
+        self.calls.append((command, dict(payload or {}), timeout))
         if on_event is not None:
             for event in self._events:
                 on_event({"kind": "agent", "event": event})
@@ -173,7 +176,9 @@ def test_async_agent_session_and_timeout_payload() -> None:
     assert payload["sessionId"] == "s1"
     assert payload["persistSession"] is True
     assert payload["timeoutSeconds"] == 12.0
-    assert payload["mcpServers"][0]["toolPrefix"] == "git"
+    mcp_servers = payload["mcpServers"]
+    assert isinstance(mcp_servers, list)
+    assert mcp_servers[0]["toolPrefix"] == "git"
     # transport budget = watchdog + grace, so the watchdog fires first
     assert timeout == pytest.approx(12.0 + 10.0)
 
@@ -259,7 +264,7 @@ def test_async_agent_output_fields() -> None:
     )
     agent = AsyncAgent(model="m", provider={"id": "p"}, process=fake)
 
-    async def main() -> None:
+    async def main() -> RunOutput:
         return await agent.run("hi")
 
     result = asyncio.run(main())
@@ -280,9 +285,18 @@ def test_sync_agent_matches_async_payload() -> None:
         def __init__(self) -> None:
             self.calls: list[tuple[str, dict, float | None]] = []
 
-        def request(self, command: str, payload: dict, *, timeout: float | None = None) -> dict:
-            self.calls.append((command, payload, timeout))
+        def request(
+            self,
+            command: str,
+            payload: Mapping[str, object] | None = None,
+            *,
+            timeout: float | None = None,
+            on_event: object = None,
+        ) -> Record:
+            self.calls.append((command, dict(payload or {}), timeout))
             return {"content": "ok"}
+
+        def close(self) -> None: ...
 
     sync_fake = FakeSyncProcess()
     sync_agent = Agent(
@@ -291,7 +305,7 @@ def test_sync_agent_matches_async_payload() -> None:
         session_id="s1",
         persist_session=True,
         run_timeout=5.0,
-        process=sync_fake,  # type: ignore[arg-type]
+        process=sync_fake,
     )
     sync_agent.run("hi")
 
@@ -328,7 +342,7 @@ def test_async_agent_steer_and_continue_payloads() -> None:
         model="m", provider={"id": "p"}, session_id="s1", persist_session=True, process=proc
     )
 
-    async def main() -> dict:
+    async def main() -> RunOutput:
         await agent.steer("focus on performance")
         await agent.steer("queue this", follow_up=True)
         return await agent.continue_run()

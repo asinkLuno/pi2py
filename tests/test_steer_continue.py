@@ -28,6 +28,8 @@ from pi2py import Agent, RunOutput
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from pi2py.transport import Record
+
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
@@ -50,7 +52,7 @@ class _RecordingProcess:
         *,
         timeout: float | None = None,
         on_event: object = None,
-    ) -> dict[str, Any]:
+    ) -> Record:
         self.calls.append((command, dict(payload or {})))
         return {"content": "done", "messages": [], "newMessages": []}
 
@@ -144,7 +146,7 @@ class _ScriptedOpenAI:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: object) -> None:
                 pass
 
         return Handler

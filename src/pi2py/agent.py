@@ -18,14 +18,14 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Self, overload
+from typing import Any, Literal, Self, overload
 
 from rich.console import Console
 
 from pi2py.config import THINKING_LEVELS, ThinkingLevel
 from pi2py.render import RunPrinter
 from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
-from pi2py.transport import PiProcess, Record
+from pi2py.transport import PiProcess, ProcessHandle, Record
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -187,7 +187,7 @@ class _AgentCore:
     """
 
     _instructions: str | None
-    _payload: dict[str, object]
+    _payload: dict[str, Any]
     _run_timeout: float | None
     _name: str
     _audit_dir: Path | None
@@ -310,7 +310,7 @@ class Agent(_AgentCore):
         run_timeout: float | None = None,
         name: str | None = None,
         audit_dir: str | Path | None = None,
-        process: PiProcess | None = None,
+        process: ProcessHandle | None = None,
     ) -> None:
         self._process = process
         self._init_core(
@@ -455,7 +455,7 @@ class Agent(_AgentCore):
             for event in self.run(input, stream=True):
                 printer.handle(event)
 
-    def _ensure_process(self) -> PiProcess:
+    def _ensure_process(self) -> ProcessHandle:
         """Spawn the sidecar on first use without caching a failed process."""
         if self._process is None:
             proc = PiProcess()

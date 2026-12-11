@@ -23,7 +23,7 @@ import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Self
+from typing import Protocol, Self
 
 from pi2py._install import ensure_sidecar
 from pi2py._node import find_node
@@ -40,6 +40,23 @@ from pi2py.transport import (
 )
 
 _AsyncEventHandler = EventHandler | Callable[..., Awaitable[None]]
+
+
+class AsyncProcessHandle(Protocol):
+    """What :class:`pi2py.async_agent.AsyncAgent` needs from an injected
+    process. :class:`AsyncPiProcess` satisfies this structurally.
+    """
+
+    async def request(
+        self,
+        command: str,
+        payload: Mapping[str, object] | None = None,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        on_event: _AsyncEventHandler | None = None,
+    ) -> Record: ...
+
+    async def close(self) -> None: ...
 
 
 class _Pending:

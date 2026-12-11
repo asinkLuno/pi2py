@@ -29,7 +29,7 @@ from pi2py.agent import (
     _run_output,
     write_audit,
 )
-from pi2py.async_transport import AsyncPiProcess
+from pi2py.async_transport import AsyncPiProcess, AsyncProcessHandle
 from pi2py.render import RunPrinter
 from pi2py.skills import load_skill
 
@@ -64,7 +64,7 @@ class AsyncAgent(_AgentCore):
         run_timeout: float | None = None,
         name: str | None = None,
         audit_dir: str | Path | None = None,
-        process: AsyncPiProcess | None = None,
+        process: AsyncProcessHandle | None = None,
     ) -> None:
         self._process = process
         self._init_core(
@@ -199,7 +199,7 @@ class AsyncAgent(_AgentCore):
         write_audit(self._audit_dir, self._name, str(payload.get("input", "")), data, None)
         return _run_output(data, started)
 
-    async def _ensure_process(self) -> AsyncPiProcess:
+    async def _ensure_process(self) -> AsyncProcessHandle:
         """Spawn the sidecar on first use without caching a failed process."""
         if self._process is None:
             proc = AsyncPiProcess()

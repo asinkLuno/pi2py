@@ -27,7 +27,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Self
+from typing import Protocol, Self
 
 from pi2py._install import ensure_sidecar
 from pi2py._node import find_node
@@ -35,6 +35,26 @@ from pi2py._node import find_node
 Record = dict[str, object]
 EventHandler = Callable[[Record], None]
 RecordHandler = Callable[[str, Record], None]
+
+
+class ProcessHandle(Protocol):
+    """What :class:`pi2py.agent.Agent` needs from an injected process.
+
+    :class:`PiProcess` satisfies this structurally; tests may substitute any
+    stub with the same ``request``/``close`` shape.
+    """
+
+    def request(
+        self,
+        command: str,
+        payload: Mapping[str, object] | None = None,
+        *,
+        timeout: float | None = None,
+        on_event: EventHandler | None = None,
+    ) -> Record: ...
+
+    def close(self) -> None: ...
+
 
 _STARTUP_TIMEOUT = 15.0
 _CLOSE_TIMEOUT = 5.0
