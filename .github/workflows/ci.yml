@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: 锁文件必须与 pyproject 一致
+        run: uv lock --check
+      - name: 按 lock 建环境
+        run: uv sync --locked
+      - name: format
+        run: uv run ruff format --check .
+      - name: lint
+        run: uv run ruff check .
+      - name: test
+        run: uv run pytest -q
+      - name: typecheck
+        run: uv run ty check
+      - name: pre-commit
+        run: uv run --no-project --with pre-commit pre-commit run --all-files

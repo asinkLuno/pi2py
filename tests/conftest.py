@@ -10,9 +10,7 @@ import pytest
 PROVIDER = {
     "id": "dianxian-note",
     "name": "Diandian Note Prev",
-    "baseUrl": os.environ.get(
-        "PI2PY_TEST_BASE_URL", "https://note3-prev-api.askdiandian.com/v1"
-    ),
+    "baseUrl": os.environ.get("PI2PY_TEST_BASE_URL", "https://note3-prev-api.askdiandian.com/v1"),
     "api": "openai-completions",
     "apiKey": os.environ.get("PI2PY_TEST_API_KEY", ""),
     "compat": {

@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import re
 import shutil
-from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import BaseModel
@@ -19,9 +18,13 @@ from pydantic_graph import BaseNode, End
 from rich.console import Console
 
 from pi2py import flow as pi2py_flow
-from pi2py.agent import Agent
 from pi2py.flow import Flow, PiDeps, ask
 from pi2py.transport import PiProcess
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pi2py.agent import Agent
 
 NODE = shutil.which("node")
 
@@ -88,9 +91,7 @@ class Review(BaseNode[Draft, PiDeps, str]):
 
 
 def make_flow() -> Flow[Draft, str]:
-    return Flow(state_type=Draft, output_type=str, name="review-loop").add(
-        Plan, Code, Review
-    )
+    return Flow(state_type=Draft, output_type=str, name="review-loop").add(Plan, Code, Review)
 
 
 def deps(process: Any) -> PiDeps:
@@ -213,7 +214,7 @@ def test_ask_prefers_the_call_argument_over_the_deps_value(
     talkative = PiDeps(
         model="m1",
         provider={"id": "p"},
-        process=cast(Any, StubProcess()),
+        process=cast("Any", StubProcess()),
         audit_dir=str(tmp_path / "from-deps"),
     )
 
@@ -228,7 +229,7 @@ def test_ask_rejects_deps_that_are_not_pi_deps() -> None:
             ask(ctx, "hi")  # type: ignore[arg-type]
             return End("unreachable")
 
-    flow = Flow(state_type=Draft, output_type=str).add(cast(Any, Naive))
+    flow = Flow(state_type=Draft, output_type=str).add(cast("Any", Naive))
     with pytest.raises(TypeError, match="PiDeps"):
         flow.run(Draft(goal="g"), deps=None)  # type: ignore[arg-type]
 
@@ -268,9 +269,7 @@ def test_run_closes_an_injected_process_never(
 def test_verbose_run_announces_every_node() -> None:
     console = Console(record=True, width=120, force_terminal=False)
 
-    make_flow().run(
-        Draft(goal="g"), deps=deps(StubProcess()), verbose=True, console=console
-    )
+    make_flow().run(Draft(goal="g"), deps=deps(StubProcess()), verbose=True, console=console)
 
     text = console.export_text()
     for name in ("Plan", "Code", "Review"):
@@ -281,7 +280,9 @@ def test_verbose_run_announces_every_node() -> None:
 def test_run_announces_nodes_by_default(capsys: pytest.CaptureFixture[str]) -> None:
     make_flow().run(Draft(goal="g"), deps=deps(StubProcess()))
 
-    out = capsys.readouterr().out
+    # strip ANSI: a terminal-mode console (ambient FORCE_COLOR) styles the
+    # elapsed time, which would break the regex below.
+    out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", capsys.readouterr().out)
     assert "▸ Plan" in out
     elapsed = [float(s) for s in re.findall(r"▸ \w+ (\d+\.\d+)s", out)]
     assert len(elapsed) == 5  # start hop + 4 steps of the review loop

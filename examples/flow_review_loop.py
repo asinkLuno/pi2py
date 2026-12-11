@@ -50,9 +50,7 @@ class Code(BaseNode[Draft, PiDeps, str]):
     """coder: 按方案写代码"""
 
     async def run(self, ctx) -> Review:
-        rejection = (
-            f"\n上一版被退回，理由：{ctx.state.review}" if ctx.state.review else ""
-        )
+        rejection = f"\n上一版被退回，理由：{ctx.state.review}" if ctx.state.review else ""
         ctx.state.code = ask(
             ctx,
             f"方案：{ctx.state.plan}{rejection}\n写出完整实现，单文件。",
@@ -69,8 +67,7 @@ class Review(BaseNode[Draft, PiDeps, str]):
         ctx.state.rounds += 1
         ctx.state.review = ask(
             ctx,
-            f"代码：\n{ctx.state.code}\n"
-            "第一行只写 APPROVED 或 REJECTED，其后一句话说明理由。",
+            f"代码：\n{ctx.state.code}\n第一行只写 APPROVED 或 REJECTED，其后一句话说明理由。",
             instructions="你是严格的代码审阅者。",
             name="review",
         ).content
@@ -81,9 +78,7 @@ class Review(BaseNode[Draft, PiDeps, str]):
 
 
 def main() -> None:
-    flow = Flow(state_type=Draft, output_type=str, name="plan-code-review").add(
-        Plan, Code, Review
-    )
+    flow = Flow(state_type=Draft, output_type=str, name="plan-code-review").add(Plan, Code, Review)
     print("```mermaid")
     print(flow.render().strip())
     print("```\n")

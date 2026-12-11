@@ -19,12 +19,11 @@ pydantic-graph is an optional dependency::
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from rich.console import Console
 
@@ -39,6 +38,9 @@ from pi2py.render_flow import summary_line
 from pi2py.session import JsonlSessionRecorder
 from pi2py.transport import PiProcess
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
 try:
     from pydantic_graph import BaseNode, Graph, GraphBuilder, GraphRunContext
     from pydantic_graph._utils import run_until_complete
@@ -47,7 +49,10 @@ except ModuleNotFoundError as exc:  # pragma: no cover - missing extra
 
 __all__ = ("Flow", "PiDeps", "ask")
 
-_now_ms = lambda: int(time.time() * 1000)
+
+def _now_ms():
+    return int(time.time() * 1000)
+
 
 _current_recorder: ContextVar[JsonlSessionRecorder | None] = ContextVar(
     "pi2py_session_recorder", default=None
@@ -55,9 +60,7 @@ _current_recorder: ContextVar[JsonlSessionRecorder | None] = ContextVar(
 """The recorder of the flow run currently executing in this context."""
 _current_round: ContextVar[int] = ContextVar("pi2py_step_round", default=0)
 """Review-loop round the current step belongs to (nodes may set it)."""
-_current_transition: ContextVar[str] = ContextVar(
-    "pi2py_step_transition", default=""
-)
+_current_transition: ContextVar[str] = ContextVar("pi2py_step_transition", default="")
 """Edge the previous step took (set by Flow between steps); informational."""
 
 Direction = Literal["TB", "LR", "RL", "BT"]
@@ -194,11 +197,7 @@ def ask(
                 effective_config={
                     "providerId": effective.provider_id,
                     "model": cfg_model,
-                    "thinkingLevel": (
-                        cfg_thinking
-                        if isinstance(cfg_thinking, str)
-                        else "default"
-                    ),
+                    "thinkingLevel": (cfg_thinking if isinstance(cfg_thinking, str) else "default"),
                 },
                 transition=_current_transition.get(""),
                 instructions=(
@@ -221,6 +220,7 @@ def ask(
                 output.session_path = recorder.path
             if deps.on_step is not None:
                 deps.on_step(record)
+
 
 class Flow[StateT, OutT]:
     """A pydantic-graph graph of pi nodes, built from node return annotations.
@@ -265,9 +265,7 @@ class Flow[StateT, OutT]:
             raise ValueError("Flow has no nodes; call flow.add(...) first")
         return self._nodes[0]
 
-    def _wire(
-        self, entry: type[BaseNode[StateT, PiDeps, Any]]
-    ) -> Graph[StateT, PiDeps, Any, OutT]:
+    def _wire(self, entry: type[BaseNode[StateT, PiDeps, Any]]) -> Graph[StateT, PiDeps, Any, OutT]:
         """Build the graph with ``[*] --> entry``.
 
         pydantic-graph only accepts an ``inputs`` node that sits right after
@@ -282,7 +280,7 @@ class Flow[StateT, OutT]:
             deps_type=PiDeps,
             output_type=self._output_type,
         )
-        builder.add_edge(builder.start_node, cast(Any, entry))
+        builder.add_edge(builder.start_node, cast("Any", entry))
         builder.add_reachable(*self._nodes)
         return builder.build(validate_graph_structure=entry is self._first())
 
@@ -344,7 +342,6 @@ class Flow[StateT, OutT]:
                 default_thinking_level=deps.thinking_level or "default",
                 runtime_overrides=list(deps.runtime_overrides),
             )
-            token = _current_recorder.set(recorder)
             token = _current_recorder.set(recorder)
         run_console = console or Console(quiet=not verbose)
         status = "ok"
@@ -409,16 +406,10 @@ def _drive[StateT, OutT](
             while isinstance(run.next_task, list):
                 names = ", ".join(_label(t) for t in run.next_task)
                 started = time.monotonic()
-                status = (
-                    console.status(f"▸ {names}", spinner="dots")
-                    if names
-                    else nullcontext()
-                )
+                status = console.status(f"▸ {names}", spinner="dots") if names else nullcontext()
                 with status:
                     await run.next()
-                console.print(
-                    f"[bold cyan]▸ {names}[/] [dim]{time.monotonic() - started:.1f}s[/]"
-                )
+                console.print(f"[bold cyan]▸ {names}[/] [dim]{time.monotonic() - started:.1f}s[/]")
             return cast("OutT", run.output)
 
     return run_until_complete(walk())

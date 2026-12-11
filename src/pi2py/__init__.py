@@ -1,10 +1,11 @@
 """pi2py — call pi's agent runtime (@earendil-works/pi-agent-core) from Python.
 
-M1 ships the transport layer: node discovery, first-run sidecar install, and
-a sync JSONL protocol client (:class:`PiProcess`). On top of it, the
-agno-style :class:`Agent` facade runs prompts over any models.json provider,
-streams them as :class:`RunEvent`, and renders them with rich
-(:class:`RunPrinter` / :meth:`Agent.print_response`).
+The transport layer handles node discovery, first-run sidecar install, and
+JSONL protocol clients — :class:`PiProcess` (threads) and
+:class:`AsyncPiProcess` (asyncio). On top of it, the agno-style
+:class:`Agent` / :class:`AsyncAgent` facades run prompts over any
+models.json provider, stream them as :class:`RunEvent`, and render them
+with rich (:class:`RunPrinter` / ``print_response``).
 """
 
 from pi2py._install import SidecarInstallError, ensure_sidecar, sidecar_cache_dir
@@ -17,6 +18,8 @@ from pi2py.agent import (
     ThinkingLevel,
     load_skill,
 )
+from pi2py.async_agent import AsyncAgent
+from pi2py.async_transport import AsyncPiProcess
 from pi2py.config import Pi2pyConfig
 from pi2py.render import RunPrinter
 from pi2py.transport import (
@@ -31,6 +34,8 @@ __version__ = "0.1.0"
 __all__ = [
     "MIN_NODE",
     "Agent",
+    "AsyncAgent",
+    "AsyncPiProcess",
     "McpServer",
     "NodeNotFoundError",
     "Pi2pyConfig",

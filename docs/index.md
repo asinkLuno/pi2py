@@ -47,6 +47,43 @@ for event in agent.run("你好", stream=True):
     print(event.delta, end="", flush=True)
 ```
 
+## 多轮会话 / 超时 / 工具前缀
+
+```python
+from pi2py import Agent, McpServer
+
+agent = Agent(
+    model="dots3-note-prev",
+    provider=PROVIDER,
+    session_id="conv-123",       # 常驻会话：sidecar 保留 agent 与 transcript，
+    persist_session=True,        #   后续 run 续同一上下文（LRU 上限 16 个会话）
+    run_timeout=120.0,           # 看门狗：单次 run 超过 120s 自动 abort 报错，
+                                 #   不再需要外部 kill
+    mcp_servers=[
+        McpServer(command="git-mcp", tool_prefix="git"),  # 工具名加前缀（git_status），
+    ],                                                     #   消除跨 server 重名冲突
+)
+result = agent.run("记住：我喜欢蓝色")   # result.new_messages 只有本轮新增
+agent.run("我最喜欢什么颜色？")          # 同一 session，记得上一轮
+agent.clear_session()                    # 主动丢弃该会话（也可换 session_id 开新的）
+```
+
+## asyncio 版
+
+同步门面之外还有完整的异步栈：`AsyncPiProcess`（asyncio 传输）与 `AsyncAgent`（同构门面，方法是协程、`run(stream=True)` 是 async generator）：
+
+```python
+from pi2py import AsyncAgent
+
+async with AsyncAgent(model="dots3-note-prev", provider=PROVIDER) as agent:
+    result = await agent.run("你好")
+    async for event in agent.run("你好", stream=True):
+        print(event.delta, end="", flush=True)
+```
+
+sidecar 会并发执行互不依赖的 run（不同 session 或无 session），同一 session 的 run
+仍按顺序执行，事件按请求 id 路由不会串流。
+
 `provider` 是 models.json 格式的自定义 provider 条目（与 pi 自己的配置同构）。首次调用会自动定位 Node.js 并安装 sidecar 依赖——这一步做了什么，见 [Sidecar 机制](sidecar.md)。
 
 ## 文档
@@ -54,6 +91,7 @@ for event in agent.run("你好", stream=True):
 - [Sidecar 机制](sidecar.md) — 架构总览、首次安装、Node 发现、JSONL 协议与生命周期
 - [工具调用（MCP）](tools-mcp.md) — 为什么不做反向 RPC、MCP 路线架构、agno 迁移映射
 - [流程编排（pydantic-graph）](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化
+- [框架 API 速查](framework-api.md) — 配置三层合并、JSONL Session、CLI
 
 ## 构建文档
 

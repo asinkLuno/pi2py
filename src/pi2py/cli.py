@@ -106,9 +106,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_sessions(args: argparse.Namespace) -> int:
     console = Console()
     table = Table(title="pi2py sessions")
-    for column in (
-        "session", "flow", "status", "r/s", "total", "tokens", "slowest", "when"
-    ):
+    for column in ("session", "flow", "status", "r/s", "total", "tokens", "slowest", "when"):
         table.add_column(column)
     for s in list_sessions(args.dir, limit=args.limit):
         detail = parse_session(s.path)

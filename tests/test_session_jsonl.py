@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pi2py.session import JsonlSessionRecorder, list_sessions, parse_session
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _read(path: Path) -> list[dict]:
@@ -24,8 +27,9 @@ def _recorder(tmp_path: Path) -> JsonlSessionRecorder:
     )
 
 
-def _config(provider: str = "dianxian-note", model: str = "dots3-note-prev",
-            level: str = "high") -> dict:
+def _config(
+    provider: str = "dianxian-note", model: str = "dots3-note-prev", level: str = "high"
+) -> dict:
     return {
         "providerId": provider,
         "model": model,
@@ -80,9 +84,12 @@ def test_step_line_protocol(tmp_path: Path) -> None:
     assert records[0]["type"] == "session"
     step1, step2 = records[1], records[2]
     assert step1["type"] == "step"
-    assert step1["id"] == "s1" and step2["id"] == "s2"
-    assert step1["seq"] == 1 and step2["seq"] == 2
-    assert step1["node"] == "Plan" and step1["role"] == "architect"
+    assert step1["id"] == "s1"
+    assert step2["id"] == "s2"
+    assert step1["seq"] == 1
+    assert step2["seq"] == 2
+    assert step1["node"] == "Plan"
+    assert step1["role"] == "architect"
     assert step1["round"] == 1
     assert step1["elapsedMs"] == 412
     assert step1["effectiveConfig"] == _config()
@@ -110,13 +117,13 @@ def test_error_step_carries_error_field(tmp_path: Path) -> None:
 def test_finish_writes_session_end(tmp_path: Path) -> None:
     now = int(time.time() * 1000)
     rec = _recorder(tmp_path)
-    rec.record_step(node="Plan", started_at=now, finished_at=now + 100,
-                    usage={"input": 10, "output": 20})
-    rec.record_step(node="Code", started_at=now + 200,
-                    finished_at=now + 400,
-                    usage={"input": 30, "output": 40})
-    end = rec.finish(total_usage={"input": 40, "output": 60, "total": 100},
-                     rounds=2, status="ok")
+    rec.record_step(
+        node="Plan", started_at=now, finished_at=now + 100, usage={"input": 10, "output": 20}
+    )
+    rec.record_step(
+        node="Code", started_at=now + 200, finished_at=now + 400, usage={"input": 30, "output": 40}
+    )
+    end = rec.finish(total_usage={"input": 40, "output": 60, "total": 100}, rounds=2, status="ok")
     records = _read(rec.path)
     assert records[-1]["type"] == "session_end"
     assert end["id"] == rec.id
@@ -156,24 +163,40 @@ def test_no_credentials_ever_hit_disk(tmp_path: Path) -> None:
     assert "Bearer" not in raw
     for record in _read(rec.path):
         blob = json.dumps(record)
-        assert "apiKey" not in blob and "authorization" not in blob
+        assert "apiKey" not in blob
+        assert "authorization" not in blob
 
 
 def test_parse_session_aggregates_per_node(tmp_path: Path) -> None:
     rec = _recorder(tmp_path)
-    rec.record_step(node="Plan", started_at=0, finished_at=100,
-                    effective_config=_config(),
-                    usage={"input": 64, "output": 180})
-    rec.record_step(node="Code", started_at=200, finished_at=700,
-                    effective_config=_config(level="medium"),
-                    usage={"input": 140, "output": 228})
-    rec.record_step(node="Review", started_at=800, finished_at=950,
-                    effective_config=_config(model="dots3-note-fast",
-                                             level="low"),
-                    usage={"input": 164, "output": 48})
-    rec.record_step(node="Code", started_at=1000, finished_at=1500,
-                    effective_config=_config(level="medium"),
-                    usage={"input": 182, "output": 228})
+    rec.record_step(
+        node="Plan",
+        started_at=0,
+        finished_at=100,
+        effective_config=_config(),
+        usage={"input": 64, "output": 180},
+    )
+    rec.record_step(
+        node="Code",
+        started_at=200,
+        finished_at=700,
+        effective_config=_config(level="medium"),
+        usage={"input": 140, "output": 228},
+    )
+    rec.record_step(
+        node="Review",
+        started_at=800,
+        finished_at=950,
+        effective_config=_config(model="dots3-note-fast", level="low"),
+        usage={"input": 164, "output": 48},
+    )
+    rec.record_step(
+        node="Code",
+        started_at=1000,
+        finished_at=1500,
+        effective_config=_config(level="medium"),
+        usage={"input": 182, "output": 228},
+    )
     rec.finish(total_usage={"input": 550, "output": 684, "total": 1234})
 
     detail = parse_session(rec.path)

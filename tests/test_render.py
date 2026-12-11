@@ -10,7 +10,10 @@ from pi2py.agent import RunEvent, RunPrinter
 
 def make_console() -> tuple[Console, io.StringIO]:
     buf = io.StringIO()
-    return Console(file=buf, width=80), buf
+    # force_terminal=False: the assertions below assume the non-live render
+    # path, and ambient FORCE_COLOR (e.g. CI sandboxes) would otherwise flip
+    # the console into terminal mode.
+    return Console(file=buf, width=80, force_terminal=False), buf
 
 
 def run_event(raw: dict) -> RunEvent:
@@ -23,13 +26,9 @@ def assistant_stream(
     """A realistic event sequence for one assistant message."""
     return [
         run_event({"type": "agent_start"}),
-        run_event(
-            {"type": "message_start", "message": {"role": "user", "content": []}}
-        ),
+        run_event({"type": "message_start", "message": {"role": "user", "content": []}}),
         run_event({"type": "message_end", "message": {"role": "user", "content": []}}),
-        run_event(
-            {"type": "message_start", "message": {"role": "assistant", "content": []}}
-        ),
+        run_event({"type": "message_start", "message": {"role": "assistant", "content": []}}),
         run_event({"type": "turn_start"}),
         run_event(
             {
@@ -52,9 +51,7 @@ def assistant_stream(
                 },
             }
         ),
-        run_event(
-            {"type": "turn_end", "message": {"role": "assistant"}, "toolResults": []}
-        ),
+        run_event({"type": "turn_end", "message": {"role": "assistant"}, "toolResults": []}),
         run_event({"type": "agent_end", "messages": []}),
     ]
 

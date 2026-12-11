@@ -19,12 +19,14 @@ and :class:`EffectiveStepConfig` only names them.
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 __all__ = (
     "DEFAULT_THINKING_LEVELS",
@@ -37,18 +39,14 @@ __all__ = (
     "resolve_node_config",
 )
 
-THINKING_LEVELS = frozenset(
-    {"off", "minimal", "low", "medium", "high", "xhigh", "max", "default"}
-)
+THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max", "default"})
 """Values a config may set ``thinking``/``thinking_level`` to.
 
 ``default`` means "defer to the runtime default" — it is accepted so a
 ``--set`` override can explicitly restore the default.
 """
 
-DEFAULT_THINKING_LEVELS = frozenset(
-    {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-)
+DEFAULT_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
 """Values the agent runtime itself accepts (``default`` is a config-only alias)."""
 
 
@@ -121,9 +119,7 @@ def load_flow_config(path: str | Path) -> FlowConfig:
     flow = raw.get("flow") or {}
     providers_raw = raw.get("providers") or {}
     providers = {
-        str(pid): dict(entry)
-        for pid, entry in providers_raw.items()
-        if isinstance(entry, dict)
+        str(pid): dict(entry) for pid, entry in providers_raw.items() if isinstance(entry, dict)
     }
     defaults = _node_config_from(raw.get("defaults") or {}, "[defaults]")
     nodes = {
@@ -162,8 +158,7 @@ def _check_thinking(value: object, where: str) -> str:
     value = str(value)
     if value not in THINKING_LEVELS:
         raise ValueError(
-            f"{where}: invalid thinking_level {value!r}; "
-            f"expected one of {sorted(THINKING_LEVELS)}"
+            f"{where}: invalid thinking_level {value!r}; expected one of {sorted(THINKING_LEVELS)}"
         )
     return value
 
@@ -182,15 +177,11 @@ def parse_runtime_overrides(
     for item in overrides:
         target, sep, value = item.partition("=")
         if not sep:
-            raise ValueError(
-                f"invalid --set {item!r}: expected Node.field=value"
-            )
+            raise ValueError(f"invalid --set {item!r}: expected Node.field=value")
         target = target.strip()
         node_name, _, field_part = target.partition(".")
         if not field_part:
-            raise ValueError(
-                f"invalid --set {item!r}: expected Node.field=value"
-            )
+            raise ValueError(f"invalid --set {item!r}: expected Node.field=value")
         if field_part == "thinking":
             field_part = "thinking_level"
         if field_part not in {
@@ -200,9 +191,7 @@ def parse_runtime_overrides(
             "skills",
             "mcp_servers",
         }:
-            raise ValueError(
-                f"invalid --set {item!r}: unknown field {field_part!r}"
-            )
+            raise ValueError(f"invalid --set {item!r}: unknown field {field_part!r}")
         parsed.setdefault(node_name, {})[field_part] = value.strip()
     return parsed
 
@@ -245,9 +234,7 @@ def resolve_node_config(
     layer3 = _layer(runtime_overrides.get(node_name, {}))
     layer3_defaults = _layer(runtime_overrides.get("defaults", {}))
 
-    merged = _merge_layers(
-        layer1, layer3_defaults, layer2, layer3
-    )
+    merged = _merge_layers(layer1, layer3_defaults, layer2, layer3)
 
     provider_id, model = _split_model_ref(merged.model)
     if provider_id is None:
@@ -284,11 +271,7 @@ def _merge_layers(*layers: NodeConfig) -> _Layer:
     for layer in layers:
         provider = layer.provider if layer.provider is not None else provider
         model = layer.model if layer.model is not None else model
-        thinking = (
-            layer.thinking_level
-            if layer.thinking_level is not None
-            else thinking
-        )
+        thinking = layer.thinking_level if layer.thinking_level is not None else thinking
         skills = layer.skills or skills
         mcp = layer.mcp_servers or mcp
     return _Layer(provider, model, thinking, skills, mcp)

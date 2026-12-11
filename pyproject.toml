@@ -45,3 +45,33 @@ default = true
 
 [tool.uv.build-backend]
 source-exclude = ["node/node_modules"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+extend-select = [
+    "I",   # isort
+    "UP",  # pyupgrade
+    "Q",   # flake8-quotes
+    # —— 以下为「最严格不自伤」扩充（2026-11 评审定稿）
+    "E", "W",            # pycodestyle 全量（默认仅 E4/E7/E9）
+    "B",                 # flake8-bugbear：真 bug 模式
+    "SIM", "C4", "RET", "PIE", "RSE", "FLY", "PERF", "FURB",  # 简化 / 性能
+    "PT",                # pytest 风格
+    "ASYNC", "FA", "TC",  # async / 类型标注 cast 位置
+    "ICN", "TID", "N", "G", "EXE", "INP", "PGH",  # 导入规约 / 命名 / 日志 / 杂项
+    "RUF",               # ruff 自有规则
+    "BLE",               # 盲 except：代码中已有多处 noqa: BLE001 依赖此规则
+]
+ignore = [
+    "E501",  # 超长行：违规全在 docstring / URL 内，formatter 管不到，不强求
+    "RUF001", "RUF002", "RUF003",  # 中文注释 / docstring「歧义字符」——纯误报
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["INP001"]
+"examples/**" = ["INP001"]

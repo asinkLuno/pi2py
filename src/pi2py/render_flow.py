@@ -8,13 +8,16 @@ just as well as live.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
-from pi2py.session import SessionDetail
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from pi2py.session import SessionDetail
 
 __all__ = ("FlowRunSummary", "print_flow_summary", "summary_line")
 
@@ -42,8 +45,7 @@ def summary_line(step: Mapping[str, object]) -> Text:
     seconds = (int(elapsed) if isinstance(elapsed, (int, float)) else 0) / 1000
     text.append(f"{seconds:.2f}s ")
     text.append(
-        f"{usage.get('total', 0)} tok"
-        f" ({usage.get('input', 0)}→{usage.get('output', 0)}) ",
+        f"{usage.get('total', 0)} tok ({usage.get('input', 0)}→{usage.get('output', 0)}) ",
         style="dim",
     )
     if str(step.get("status")) == "error":
@@ -75,9 +77,7 @@ class FlowRunSummary:
         if self._detail.slowest_node:
             header.add_row("slowest", self._detail.slowest_node)
         if self._detail.token_heaviest_node:
-            header.add_row(
-                "token-heaviest", self._detail.token_heaviest_node
-            )
+            header.add_row("token-heaviest", self._detail.token_heaviest_node)
         table = Table(box=None, pad_edge=False)
         table.add_column("node")
         table.add_column("calls", justify="right")
@@ -108,5 +108,3 @@ class FlowRunSummary:
 def print_flow_summary(detail: SessionDetail, console: Console) -> None:
     """Print the compact end-of-run summary table."""
     console.print(FlowRunSummary(detail).render())
-
-

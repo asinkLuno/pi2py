@@ -1,0 +1,444 @@
+"""Asyncio transport to the pi2py Node sidecar.
+
+Same JSONL protocol as :class:`pi2py.transport.PiProcess` (see that module
+for the protocol rules), driven by an event loop instead of threads:
+
+- the reader task parses stdout lines and resolves request futures by id
+- ``event`` records go to the pending request's ``on_event`` callback (sync
+  or async) or the process-wide ``on_event`` constructor callback
+- ``request()`` is a coroutine; ``timeout`` uses :func:`asyncio.wait_for`
+- timeouts send an out-of-band ``abort`` for the request's id, mirroring the
+  sync transport
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import json
+import os
+import sys
+import weakref
+from collections import deque
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Self
+
+from pi2py._install import ensure_sidecar
+from pi2py._node import find_node
+from pi2py.transport import (
+    _CLOSE_TIMEOUT,
+    _PROTOCOL,
+    _STARTUP_TIMEOUT,
+    EventHandler,
+    PiProcessError,
+    Record,
+    RecordHandler,
+    SidecarCommandError,
+    SidecarTimeout,
+)
+
+_AsyncEventHandler = EventHandler | Callable[..., Awaitable[None]]
+
+
+class _Pending:
+    __slots__ = ("future", "on_event")
+
+    def __init__(self, future: asyncio.Future[Record], on_event: _AsyncEventHandler | None):
+        self.future = future
+        self.on_event = on_event
+
+
+class AsyncPiProcess:
+    """A running pi2py Node sidecar process, driven by asyncio.
+
+    Usage::
+
+        async with AsyncPiProcess(on_event=print) as proc:
+            data = await proc.request("ping")
+
+    All methods are coroutines except :meth:`kill_hard` and must run in the
+    same event loop that started the process. A loop that exits without
+    :meth:`close` leaves the sidecar running; the interpreter-exit hook then
+    kills it best-effort.
+    """
+
+    def __init__(
+        self,
+        *,
+        node_path: str | None = None,
+        sidecar_dir: Path | str | None = None,
+        env: Mapping[str, str] | None = None,
+        on_event: _AsyncEventHandler | None = None,
+        on_record: RecordHandler | None = None,
+        startup_timeout: float = _STARTUP_TIMEOUT,
+    ) -> None:
+        self._node_path = node_path
+        self._sidecar_dir = Path(sidecar_dir) if sidecar_dir is not None else None
+        self._env: dict[str, str] | None = dict(env) if env is not None else None
+        self._on_event = on_event
+        self._on_record = on_record
+        self._startup_timeout = startup_timeout
+
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._pending: dict[str, _Pending] = {}
+        self._timed_out_ids: deque[str] = deque(maxlen=256)
+        self._next_id = 0
+        self._started = asyncio.Event()
+        self._node_version: str | None = None
+        self._protocol: int | None = None
+        self._fatal: str | None = None
+        self._closing = False
+        self._dead = False
+        self._exit_code: int | None = None
+        self._stderr_lines: deque[str] = deque(maxlen=200)
+
+    # -- lifecycle ----------------------------------------------------------
+
+    @property
+    def node_version(self) -> str | None:
+        """Node version reported by the sidecar, e.g. ``'v24.13.1'``."""
+        return self._node_version
+
+    @property
+    def exit_code(self) -> int | None:
+        """Sidecar exit code once it has terminated, else ``None``."""
+        return self._exit_code
+
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and not self._dead
+
+    @property
+    def stderr_tail(self) -> str:
+        return "\n".join(self._stderr_lines)
+
+    async def start(self) -> None:
+        """Spawn the sidecar and wait for its ``ready`` record."""
+        if self._proc is not None:
+            raise PiProcessError("AsyncPiProcess already started")
+        node = self._node_path or find_node()
+        sidecar_dir = self._sidecar_dir or ensure_sidecar()
+        script = sidecar_dir / "sidecar.mjs"
+        if not script.is_file():
+            raise PiProcessError(f"sidecar script not found: {script}")
+        self._closing = False
+        self._dead = False
+        self._fatal = None
+        self._exit_code = None
+        self._started.clear()
+        env = self._env if self._env is not None else os.environ.copy()
+        # cwd anchors relative MCP server paths; NODE_PATH stays whatever
+        # the caller set — node_modules lives inside sidecar_dir.
+        proc = await asyncio.create_subprocess_exec(
+            node,
+            str(script),
+            cwd=str(sidecar_dir),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        self._proc = proc
+        self._reader_task = asyncio.create_task(self._reader_loop(proc), name="pi2py-async-reader")
+        self._stderr_task = asyncio.create_task(self._stderr_loop(proc), name="pi2py-async-stderr")
+        _LIVE_ASYNC.add(self)
+        await self._await_ready()
+
+    async def _await_ready(self) -> None:
+        try:
+            await asyncio.wait_for(self._started.wait(), self._startup_timeout)
+        except TimeoutError:
+            self.kill_hard()
+            raise PiProcessError(
+                f"sidecar did not report ready within {self._startup_timeout}s\n{self.stderr_tail}"
+            ) from None
+        if self._fatal is not None:
+            self.kill_hard()
+            raise PiProcessError(f"sidecar failed to start: {self._fatal}")
+        if self._dead:
+            self.kill_hard()
+            raise PiProcessError(f"sidecar failed to start: {self._death_message()}")
+        if self._protocol != _PROTOCOL:
+            self.kill_hard()
+            raise PiProcessError(
+                f"sidecar protocol mismatch: got {self._protocol}, expected {_PROTOCOL}"
+            )
+
+    async def request(
+        self,
+        command: str,
+        payload: Mapping[str, object] | None = None,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        on_event: _AsyncEventHandler | None = None,
+    ) -> Record:
+        """Send a command and await its id-matched response.
+
+        ``on_event``, if given, receives this request's ``event`` records
+        (records echoing its id); sync or async callables both work.
+
+        Raises SidecarCommandError if the sidecar reports failure,
+        SidecarTimeout on timeout, PiProcessError if the process is gone.
+        """
+        if self._proc is None:
+            raise PiProcessError("AsyncPiProcess not started")
+        pending, pid = self._register_pending(on_event)
+        record: Record = {"id": pid, "type": command}
+        if payload:
+            record.update(payload)
+        try:
+            self._send(record)
+        except PiProcessError:
+            self._pending.pop(pid, None)
+            pending.future.cancel()
+            raise
+        try:
+            await asyncio.wait_for(pending.future, timeout)
+        except TimeoutError:
+            self._abort_timed_out(pid)
+            if self._dead:
+                raise PiProcessError(self._death_message()) from None
+            raise SidecarTimeout(f"no response for {command!r} within {timeout}s") from None
+        if pending.future.cancelled():
+            raise PiProcessError(self._death_message())
+        exc = pending.future.exception()
+        if exc is not None:
+            raise exc
+        return pending.future.result() or {}
+
+    def _register_pending(self, on_event: _AsyncEventHandler | None) -> tuple[_Pending, str]:
+        if self._dead or self._closing:
+            raise PiProcessError(self._death_message())
+        pid = str(self._next_id)
+        self._next_id += 1
+        pending = _Pending(asyncio.get_running_loop().create_future(), on_event)
+        self._pending[pid] = pending
+        return pending, pid
+
+    def _abort_timed_out(self, pid: str) -> None:
+        self._pending.pop(pid, None)
+        self._timed_out_ids.append(pid)
+        if not self._dead and not self._closing:
+            with contextlib.suppress(PiProcessError):
+                self._send({"type": "abort", "id": pid})
+
+    async def close(self, timeout: float = _CLOSE_TIMEOUT) -> None:  # noqa: ASYNC109
+        """Ask the sidecar to exit (close stdin), then reap it. Idempotent."""
+        proc = self._proc
+        if proc is None:
+            return
+        self._closing = True
+        if not self._dead and proc.stdin is not None:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        self._proc = None
+        _LIVE_ASYNC.discard(self)
+
+    def kill_hard(self) -> None:
+        """Synchronously kill the sidecar and drop tasks (emergency path)."""
+        proc = self._proc
+        if proc is None:
+            return
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None:
+                task.cancel()
+        self._proc = None
+        _LIVE_ASYNC.discard(self)
+
+    async def __aenter__(self) -> Self:
+        if self._proc is None:
+            await self.start()
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.close()
+
+    # -- internals ----------------------------------------------------------
+
+    def _send(self, record: Record) -> None:
+        proc = self._proc
+        if self._closing or self._dead or proc is None or proc.stdin is None:
+            raise PiProcessError(self._death_message())
+        data = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+            "utf-8"
+        )
+        try:
+            proc.stdin.write(data)
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            raise PiProcessError(self._death_message()) from exc
+        # tapped synchronously: called from the loop thread (request/close),
+        # so a slow callback only delays its own caller, like the sync tap
+        # outside the write lock.
+        self._tap("tx", record)
+
+    async def _reader_loop(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stdout is not None
+        # StreamReader.readline splits on \n only (never U+2028/U+2029),
+        # matching the sidecar's framing rules.
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    record = json.loads(text)
+                except json.JSONDecodeError:
+                    self._stderr_lines.append(f"[pi2py] non-JSON stdout line: {text[:200]}")
+                    continue
+                self._tap("rx", record)
+                self._dispatch(record)
+        finally:
+            await self._on_death(proc)
+
+    async def _stderr_loop(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            self._stderr_lines.append(line.decode("utf-8", errors="replace").rstrip("\n"))
+
+    def _dispatch(self, record: Record) -> None:
+        rtype = record.get("type")
+        if rtype == "response":
+            self._handle_response(record)
+        elif rtype == "event":
+            self._handle_event(record)
+        elif rtype == "ready":
+            protocol = record.get("protocol")
+            self._protocol = protocol if isinstance(protocol, int) else None
+            node = record.get("node")
+            self._node_version = node if isinstance(node, str) else None
+            self._started.set()
+        elif rtype == "fatal":
+            self._fatal = str(record.get("message", "unknown fatal error"))
+            self._started.set()
+        else:
+            self._stderr_lines.append(f"[pi2py] unknown record type: {rtype!r}")
+
+    def _handle_response(self, record: Record) -> None:
+        rid = record.get("id")
+        pending = self._pending.pop(rid, None) if isinstance(rid, str) else None
+        if pending is None:
+            if not (isinstance(rid, str) and rid in self._timed_out_ids):
+                self._stderr_lines.append(
+                    "[pi2py] stray response: " + json.dumps(record, ensure_ascii=False)[:200]
+                )
+            return
+        if record.get("success"):
+            data = record.get("data")
+            pending.future.set_result(data if isinstance(data, dict) else {})
+        else:
+            pending.future.set_exception(
+                SidecarCommandError(str(record.get("error", "command failed")))
+            )
+
+    def _handle_event(self, record: Record) -> None:
+        handler = self._event_handler_for(record)
+        if handler is None:
+            return
+        try:
+            result = handler(record)
+        except Exception as exc:  # noqa: BLE001 — user callbacks must not kill the reader task
+            self._stderr_lines.append(f"[pi2py] on_event raised: {exc!r}")
+            return
+        _detach(result)
+
+    def _tap(self, direction: str, record: Record) -> None:
+        if self._on_record is None:
+            return
+        try:
+            result = self._on_record(direction, record)
+        except Exception as exc:  # noqa: BLE001 — user callbacks must not kill transport tasks
+            self._stderr_lines.append(f"[pi2py] on_record raised: {exc!r}")
+            return
+        _detach(result)
+
+    def _event_handler_for(self, record: Record) -> _AsyncEventHandler | None:
+        """An event echoing a pending request's id belongs to that request."""
+        rid = record.get("id")
+        if isinstance(rid, str):
+            pending = self._pending.get(rid)
+            if pending is not None and pending.on_event is not None:
+                return pending.on_event
+            if rid in self._timed_out_ids:
+                return None
+        return self._on_event
+
+    async def _on_death(self, proc: asyncio.subprocess.Process) -> None:
+        code = await proc.wait()
+        if self._dead:
+            return
+        self._dead = True
+        self._exit_code = code
+        pending = list(self._pending.items())
+        self._pending.clear()
+        self._started.set()
+        for _, p in pending:
+            if not p.future.done():
+                p.future.set_exception(PiProcessError(self._death_message()))
+
+    def _death_message(self) -> str:
+        code = self._exit_code if self._exit_code is not None else "unknown"
+        tail = self.stderr_tail
+        msg = f"sidecar exited (code {code})"
+        if tail:
+            msg += f"\n{tail}"
+        return msg
+
+
+def _detach(result: object) -> None:
+    """Run a sync-or-async callback's awaitable in the background.
+
+    The reader task must keep draining stdout while a slow async handler
+    runs, so the handler's future is detached with a failure logger.
+    """
+    if asyncio.iscoroutine(result):
+        task: asyncio.Future = asyncio.get_running_loop().create_task(result)
+    elif isinstance(result, asyncio.Future):
+        task = result
+    else:
+        return
+    task.add_done_callback(_log_task_failure)
+
+
+def _log_task_failure(task: asyncio.Future) -> None:
+    exc = task.exception()
+    if exc is not None:
+        print(f"pi2py: async on_event/on_record failed: {exc!r}", file=sys.stderr)
+
+
+_LIVE_ASYNC: weakref.WeakSet[AsyncPiProcess] = weakref.WeakSet()
+
+
+def _kill_async_at_exit() -> None:
+    # The event loop is gone by now, so graceful close() is impossible —
+    # kill and let the OS/child-watcher reap. Best effort.
+    for process in list(_LIVE_ASYNC):
+        proc = process._proc
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, RuntimeError):
+                proc.kill()
+
+
+atexit.register(_kill_async_at_exit)

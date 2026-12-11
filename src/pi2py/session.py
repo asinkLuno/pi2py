@@ -49,10 +49,7 @@ def sanitize(record: dict[str, Any]) -> dict[str, Any]:
         if isinstance(value, dict):
             cleaned[key] = sanitize(value)
         elif isinstance(value, list):
-            cleaned[key] = [
-                sanitize(item) if isinstance(item, dict) else item
-                for item in value
-            ]
+            cleaned[key] = [sanitize(item) if isinstance(item, dict) else item for item in value]
         else:
             cleaned[key] = value
     return cleaned
@@ -169,9 +166,7 @@ class JsonlSessionRecorder:
             "finishedAt": int(time.time() * 1000),
             "totalElapsedMs": max(
                 0,
-                (steps[-1]["finishedAt"] - self._header["startedAt"])
-                if steps
-                else 0,
+                (steps[-1]["finishedAt"] - self._header["startedAt"]) if steps else 0,
             ),
             "totalUsage": _usage_totals(total_usage),
             "rounds": rounds,
@@ -310,9 +305,7 @@ def parse_session(path: str | Path) -> SessionDetail:
     )
 
 
-def list_sessions(
-    directory: str | Path = "logs/sessions", limit: int = 20
-) -> list[SessionSummary]:
+def list_sessions(directory: str | Path = "logs/sessions", limit: int = 20) -> list[SessionSummary]:
     """Newest-first summaries of the sessions in ``directory``.
 
     Corrupt or partial files are skipped, not raised — a half-synced file

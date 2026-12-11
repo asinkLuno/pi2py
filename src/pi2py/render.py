@@ -29,9 +29,7 @@ class RunPrinter:
     ``Live`` region is always torn down even if the stream raises mid-flight.
     """
 
-    def __init__(
-        self, *, console: Console | None = None, markdown: bool = True
-    ) -> None:
+    def __init__(self, *, console: Console | None = None, markdown: bool = True) -> None:
         self._console = console if console is not None else Console()
         self._markdown = markdown
         self._live: Live | None = None

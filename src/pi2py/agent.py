@@ -27,10 +27,12 @@ from pi2py.transport import PiProcess, Record
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
+# Extra seconds the transport waits past the sidecar watchdog before giving
+# up on its own, so an aborted run's error response can arrive first.
+_WATCHDOG_GRACE = 10.0
+
 ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-_THINKING_LEVELS = frozenset(
-    {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-)
+_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
@@ -96,6 +98,11 @@ def _total_usage(messages: list[dict]) -> dict[str, int | float]:
     return totals
 
 
+def _as_message_list(value: object) -> list[dict]:
+    """Coerce a sidecar ``messages``/``newMessages`` field to a list of dicts."""
+    return [m for m in value if isinstance(m, dict)] if isinstance(value, list) else []
+
+
 @dataclass
 class McpServer:
     """An MCP server the sidecar connects to, exposing its tools to the agent.
@@ -103,26 +110,35 @@ class McpServer:
     Exactly one of stdio (``command``/``args``/``env``) or streamable HTTP
     (``url``). ``env``, when given (even ``{}``), *replaces* the default
     inherited environment — PATH and friends are gone unless included.
+
+    ``tool_prefix`` namespaces this server's tools (``db_add`` for a server
+    exposing ``add``), so identically-named tools from different servers do
+    not shadow each other.
     """
 
     command: str | None = None
     args: Sequence[str] = ()
     env: Mapping[str, str] | None = None
     url: str | None = None
+    tool_prefix: str | None = None
 
     def __post_init__(self) -> None:
         if (self.url is None) == (self.command is None):
-            raise ValueError(
-                "McpServer needs exactly one of command (stdio) or url (http)"
-            )
+            raise ValueError("McpServer needs exactly one of command (stdio) or url (http)")
+        if self.tool_prefix is not None and not self.tool_prefix:
+            raise ValueError("tool_prefix must be non-empty when given")
 
     def payload(self) -> dict[str, object]:
         if self.url is not None:
-            return {"url": self.url}
+            return {
+                "url": self.url,
+                **({"toolPrefix": self.tool_prefix} if self.tool_prefix else {}),
+            }
         return {
             "command": self.command,
             "args": list(self.args),
             **({"env": dict(self.env)} if self.env is not None else {}),
+            **({"toolPrefix": self.tool_prefix} if self.tool_prefix else {}),
         }
 
 
@@ -133,6 +149,8 @@ class RunOutput:
     content: str
     usage: dict | None = None
     messages: list[dict] = field(default_factory=list)
+    new_messages: list[dict] = field(default_factory=list)
+    """Only this run's messages — per-run usage even on a persistent session."""
     elapsed_ms: int = 0
     """Wall-clock duration of the whole run, in milliseconds."""
     session_path: Path | None = None
@@ -181,11 +199,7 @@ class RunEvent:
 
 def _ame_delta(raw: Mapping[str, object], event_type: str, kind: str) -> str:
     ame = raw.get("assistantMessageEvent")
-    if (
-        event_type == "message_update"
-        and isinstance(ame, Mapping)
-        and ame.get("type") == kind
-    ):
+    if event_type == "message_update" and isinstance(ame, Mapping) and ame.get("type") == kind:
         delta = ame.get("delta")
         if isinstance(delta, str):
             return delta
@@ -203,9 +217,14 @@ class Agent:
     (``opencode-go`` needs ``x-opencode-session``). Each Agent owns one sidecar process unless
     ``process`` passes an existing :class:`PiProcess` to share.
 
-    Note that each :meth:`run` creates a fresh in-memory pi Agent in the
-    sidecar; ``session_id`` is forwarded to pi/provider (e.g. for prompt
-    caching) and does not persist multi-turn conversation history across runs.
+    With ``persist_session=True`` and a ``session_id``, the in-sidecar agent
+    stays resident between runs: each run continues the same in-memory
+    transcript, and history is not re-sent. :meth:`clear_session` drops it.
+    Without it, each run starts fresh (``session_id`` is still forwarded to
+    the provider for prompt caching) and no multi-turn history survives.
+
+    ``run_timeout`` (seconds, > 0) arms a sidecar watchdog that aborts a hung
+    run — a wedged stream cannot block the caller forever.
 
     ``audit_dir`` (with ``name``) turns on per-run audit logging: every
     ``run``/``run_skill`` writes one summary JSONL entry — input, output,
@@ -223,6 +242,8 @@ class Agent:
         mcp_servers: Sequence[McpServer] | None = None,
         thinking_level: ThinkingLevel | None = None,
         session_id: str | None = None,
+        persist_session: bool = False,
+        run_timeout: float | None = None,
         name: str | None = None,
         audit_dir: str | Path | None = None,
         process: PiProcess | None = None,
@@ -232,16 +253,25 @@ class Agent:
                 f"invalid thinking_level {thinking_level!r}; "
                 f"expected one of {sorted(_THINKING_LEVELS)}"
             )
+        if persist_session and session_id is None:
+            raise ValueError("persist_session=True needs a session_id")
+        if run_timeout is not None and run_timeout <= 0:
+            raise ValueError("run_timeout must be positive when given")
         self._instructions = _build_instructions(instructions, skills)
         self._payload: dict[str, object] = {
             "model": model,
             "provider": dict(provider),
             "sessionId": session_id,
         }
+        if persist_session:
+            self._payload["persistSession"] = True
+        if run_timeout is not None:
+            self._payload["timeoutSeconds"] = run_timeout
         if thinking_level is not None:
             self._payload["thinkingLevel"] = thinking_level
         if mcp_servers:
             self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
+        self._run_timeout = run_timeout
         self._process = process
         self._owns_process = process is None
         self._name = name or "run"
@@ -253,9 +283,7 @@ class Agent:
     @overload
     def run(self, input: str, *, stream: Literal[True]) -> Iterator[RunEvent]: ...
 
-    def run(
-        self, input: str, *, stream: bool = False
-    ) -> "RunOutput | Iterator[RunEvent]":
+    def run(self, input: str, *, stream: bool = False) -> "RunOutput | Iterator[RunEvent]":
         """Run one prompt to completion and return the assistant output.
 
         With ``stream=True``, return a generator yielding :class:`RunEvent`
@@ -290,6 +318,21 @@ class Agent:
         base = self._instructions
         return self._run(f"{base}\n\n{body}" if base else body, input, stream)
 
+    def clear_session(self) -> bool:
+        """Drop this agent's resident session in the sidecar.
+
+        Only meaningful with ``persist_session=True`` — without it nothing is
+        resident. Returns whether a session actually existed. Later runs
+        with the same ``session_id`` start a fresh transcript.
+        """
+        if self._process is None:
+            return False
+        session_id = self._payload.get("sessionId")
+        if not isinstance(session_id, str):
+            return False
+        data = self._process.request("session.clear", {"sessionId": session_id})
+        return bool(data.get("dropped"))
+
     def _run(
         self, instructions: str | None, input: str, stream: bool
     ) -> "RunOutput | Iterator[RunEvent]":
@@ -298,17 +341,27 @@ class Agent:
             return self._run_streaming(payload)
         started = time.monotonic()
         try:
-            data = self._ensure_process().request("agent.run", payload)
+            data = self._ensure_process().request(
+                "agent.run", payload, timeout=self._wait_timeout()
+            )
         except BaseException as exc:
             self._write_audit(input, None, exc)
             raise
         self._write_audit(input, data, None)
-        messages = data.get("messages")
-        messages = messages if isinstance(messages, list) else []
+        return self._output(data, started)
+
+    def _wait_timeout(self) -> float | None:
+        """Transport wait budget: the watchdog fires first, then a short
+        grace period for the aborted run's error response to arrive."""
+        return None if self._run_timeout is None else self._run_timeout + _WATCHDOG_GRACE
+
+    def _output(self, data: Record, started: float) -> RunOutput:
+        messages = _as_message_list(data.get("messages"))
         return RunOutput(
             content=str(data.get("content", "")),
             usage=_total_usage(messages) or None,
             messages=messages,
+            new_messages=_as_message_list(data.get("newMessages")),
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
 
@@ -368,42 +421,8 @@ class Agent:
                 return
             yield event
 
-    def _write_audit(
-        self, input: str, data: Record | None, error: BaseException | None
-    ) -> None:
-        """One summary entry per run to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
-
-        Failures are logged and re-raised by the caller — an audit log that
-        only remembers successes is not an audit log. Best effort on the
-        write itself: an unwritable audit dir must not lose a finished
-        model call, so it complains on stderr instead of raising.
-        """
-        if self._audit_dir is None:
-            return
-        entry: dict[str, object] = {
-            "ts": time.time(),
-            "name": self._name,
-            "input": input,
-        }
-        if error is not None:
-            entry["error"] = repr(error)
-        else:
-            assert data is not None
-            messages = data.get("messages")
-            entry["content"] = str(data.get("content", ""))
-            entry["usage"] = _total_usage(
-                messages if isinstance(messages, list) else []
-            )
-        try:
-            self._audit_dir.mkdir(parents=True, exist_ok=True)
-            safe = _sanitize_audit_name(self._name)
-            ts = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
-            suffix = uuid.uuid4().hex[:6]
-            (self._audit_dir / f"{safe}-{ts}-{suffix}.jsonl").write_text(
-                json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-        except OSError as exc:
-            print(f"pi2py: audit log write failed: {exc!r}", file=sys.stderr)
+    def _write_audit(self, input: str, data: Record | None, error: BaseException | None) -> None:
+        write_audit(self._audit_dir, self._name, input, data, error)
 
     def close(self) -> None:
         """Close the sidecar process if this Agent spawned it."""
@@ -416,3 +435,43 @@ class Agent:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def write_audit(
+    audit_dir: Path | None,
+    name: str,
+    input: str,
+    data: Record | None,
+    error: BaseException | None,
+) -> None:
+    """One summary entry per run to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
+
+    Failures are logged and re-raised by the caller — an audit log that
+    only remembers successes is not an audit log. Best effort on the
+    write itself: an unwritable audit dir must not lose a finished
+    model call, so it complains on stderr instead of raising.
+    """
+    if audit_dir is None:
+        return
+    entry: dict[str, object] = {
+        "ts": time.time(),
+        "name": name,
+        "input": input,
+    }
+    if error is not None:
+        entry["error"] = repr(error)
+    else:
+        assert data is not None
+        messages = data.get("messages")
+        entry["content"] = str(data.get("content", ""))
+        entry["usage"] = _total_usage(messages if isinstance(messages, list) else [])
+    try:
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        safe = _sanitize_audit_name(name)
+        ts = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
+        suffix = uuid.uuid4().hex[:6]
+        (audit_dir / f"{safe}-{ts}-{suffix}.jsonl").write_text(
+            json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    except OSError as exc:
+        print(f"pi2py: audit log write failed: {exc!r}", file=sys.stderr)

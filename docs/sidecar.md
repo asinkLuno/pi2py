@@ -10,12 +10,14 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| sidecar 脚本 | `src/pi2py/node/sidecar.mjs`（随 wheel 分发） | Node 侧宿主：JSONL 帧解析、命令分发、装配 pi 的 `Agent`、转发流式 AgentEvent |
+| sidecar 脚本 | `src/pi2py/node/sidecar.mjs`（随 wheel 分发） | Node 侧宿主：JSONL 帧解析、命令分发（按并发链）、装配 pi 的 `Agent`、转发流式 AgentEvent |
 | 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.3.0` / `pi-ai@1.3.0` 的依赖树 |
 | Node 发现 | `pi2py/_node.py` | 找到 ≥ 22.19.0 的 Node 运行时 |
 | 首次安装 | `pi2py/_install.py` | 拷贝 sidecar 到用户缓存并 `npm ci` |
-| 传输层 | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端（事件按请求 id 路由） |
-| 门面 | `pi2py/agent.py` (`Agent`) | agno 风格 API，把调用翻译成 `agent.run` 命令 |
+| 传输层（线程） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端（事件按请求 id 路由） |
+| 传输层（asyncio） | `pi2py/async_transport.py` (`AsyncPiProcess`) | 同协议的 asyncio 版：一个事件循环驱动 reader/stderr 任务，`await request(...)` |
+| 门面（同步） | `pi2py/agent.py` (`Agent`) | agno 风格 API，把调用翻译成 `agent.run` 命令 |
+| 门面（asyncio） | `pi2py/async_agent.py` (`AsyncAgent`) | 同构异步门面：方法是协程，`run(stream=True)` 是 async generator |
 | 渲染 | `pi2py/render.py` (`RunPrinter`) | rich 渲染流式 RunEvent（`print_response` 的引擎） |
 
 ## 启动：找 Node → 装依赖 → 握手
@@ -65,9 +67,9 @@ sequenceDiagram
 协议仿 pi 自己的 RPC 模式（`packages/coding-agent/docs/rpc.md`），三条不变量：
 
 - **stdout 只走协议**。一条 JSON 一个记录，严格 LF 分帧（CRLF 仅在收端容忍）。诊断一律走 stderr——两端的 JSON 解析器都**不许用 readline**，因为它还会按 U+2028/U+2029（JSON 字符串里合法）切行。
-- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它；Node 侧命令是顺序执行的，但响应天然可能交错，Python 侧用 `id → pending` 表 + `threading.Event` 做异步匹配。
+- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它。sidecar 内部按"并发链"调度：普通命令（`ping`/`selfcheck`/MCP 连接等）共享一条 global 链严格顺序执行；`agent.run` 不带常驻 session 时各自新建 agent，**并发执行**；同一常驻 session 的 `agent.run` 与 `session.clear` 排在该 session 自己的链上顺序执行（session 的 transcript 是共享状态）。Python 侧用 `id → pending` 表 + `threading.Event`（线程版）或 `asyncio.Future`（asyncio 版）做异步匹配。
 - **关 stdin 即优雅退出**。sidecar 收到 stdin `end` 后先等待在途命令排空、关闭已连的 MCP client，再 `exit(0)`。
-- **超时中断**：请求超时时 Python 侧发送带外控制帧 `{"type": "abort", "id": "..."}`（不进命令串行队列），直接触发活跃 `agent.abort()`，避免单个卡死请求堵死后续命令。
+- **超时中断，双层看门狗**：Python 侧请求超时时发送带外控制帧 `{"type": "abort", "id": "..."}`（不进任何命令链），sidecar 按 id 找到对应 run 触发 `agent.abort()`（不带 id 则 abort 全部活跃 run）。另外 `agent.run` 的 payload 可带 `timeoutSeconds`：sidecar 自己起 setTimeout 看门狗，超时先 abort 再报错——Python 门面的 `run_timeout` 参数走的就是这一层（传输层等待预算 = `timeoutSeconds` + 10s 宽限），比杀进程温和且协议不乱。
 
 ### 记录类型（sidecar → Python）
 
@@ -94,7 +96,7 @@ sequenceDiagram
     T->>P: Agent.run("hi") → request("agent.run", payload)
     P->>P: 分配 id="7"，登记 pending
     P->>S: {"id":"7","type":"agent.run",...} + LF
-    S->>S: JSONL 分帧（只按 \n 切），命令顺序入队执行
+    S->>S: JSONL 分帧（只按 \n 切），无 session 的 run 并发执行
     S->>A: 懒加载 pi → createProvider + openAICompletionsApi<br>createModels → new Agent(...).prompt(input) → waitForIdle()
     A-->>S: 全部 messages（取最后一条 assistant 的 content）
     S-->>R: {"type":"response","id":"7","success":true,"data":{...}}
@@ -188,9 +190,26 @@ sequenceDiagram
 | `echo` | 回声，传输层测试 |
 | `selfcheck` | 验证 npm 安装的 pi 包真的能加载 |
 | `emit-test-event` | 发一条 `event` 记录（回显请求 `id`），测试事件分发与按 id 路由 |
-| `agent.run` | 跑一次 prompt 到结束；`stream: true` 时先转发流式 AgentEvent（`Agent` 门面使用） |
+| `agent.run` | 跑一次 prompt 到结束；`stream: true` 时先转发流式 AgentEvent（`Agent` 门面使用）。payload 可选：`persistSession`+`sessionId`（常驻会话，LRU 16 个）、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix`） |
+| `session.clear` | 丢弃某个常驻 session（`sessionId`），返回 `{cleared, dropped}` |
+| `sleep` | 阻塞指定毫秒，超时路径测试钩子（并发执行，不占 global 链） |
 | `die` | 模拟崩溃（延迟按指定退出码退出） |
+
+## 常驻会话（resident session）
+
+默认每次 `agent.run` 都新建一个 agent、跑完即弃——上下文要靠 Python 侧自己拼。
+`persistSession: true` + `sessionId` 改为复用：sidecar 用 `Map` 保存
+`sessionId → {agent, model}`（LRU，上限 16），同一 `sessionId` 的后续 run 直接
+续在同一 transcript 上，跨 run 状态、工具调用历史都在。换 model 时（同一 session）
+sidecar 重放旧 messages 到新 agent，instruction 不重复注入。
+
+- 同一 session 的 run 与 `session.clear` 在该 session 的专属链上**串行**，不同
+  session / 无 session 的 run **并发**。
+- `session.clear` 主动丢弃；LRU 淘汰也会静默丢弃最久未用的 session。
+- 门面对应 `Agent(session_id=..., persist_session=True)`，`RunOutput.new_messages`
+  只含本轮新增的 messages（transcript 的增量），`clear_session()` 是 `session.clear`
+  的薄包装。
 
 ## 演进方向
 
-当前已完成 M1（传输层）、M2（`run` / 流式 `RunEvent` / `print_response` rich 渲染）与 M3（工具经 MCP 接入，见 [工具调用（MCP）](tools-mcp.md)）。后续 M4 关注 steer、多厂商 provider API 分派与结构化输出等能力。
+当前已完成 M1（传输层，含 asyncio 版 `AsyncPiProcess`）、M2（`run` / 流式 `RunEvent` / `print_response` rich 渲染 / 常驻会话 / `run_timeout` 看门狗）、M3（工具经 MCP 接入，含 `tool_prefix` 消歧，见 [工具调用（MCP）](tools-mcp.md)）与流程编排层（`Flow` / JSONL session，见 [框架 API 速查](framework-api.md)）。后续 M4 关注 steer、多厂商 provider API 分派与结构化输出等能力。

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from rich.console import Console
 
 from pi2py.cli import main
@@ -16,9 +17,7 @@ from pi2py.session import JsonlSessionRecorder, parse_session
 
 
 def _record_session(tmp_path: Path) -> JsonlSessionRecorder:
-    rec = JsonlSessionRecorder(
-        tmp_path, flow_name="demo", task="smoke", model="m1"
-    )
+    rec = JsonlSessionRecorder(tmp_path, flow_name="demo", task="smoke", model="m1")
     rec.record_step(
         node="Plan",
         round_=1,
@@ -93,9 +92,13 @@ def test_flow_run_summary_renders_totals_and_share_bars() -> None:
     out = _render(FlowRunSummary(detail).render())
     assert "0.89s" in out  # 410 + 480 ms of steps
     assert "404 tok" in out
-    assert "slowest" in out and "Code" in out
-    assert "█" in out and "░" in out
-    assert "m1" in out and "high" in out and "medium" in out
+    assert "slowest" in out
+    assert "Code" in out
+    assert "█" in out
+    assert "░" in out
+    assert "m1" in out
+    assert "high" in out
+    assert "medium" in out
 
 
 def test_flow_run_summary_with_no_end_still_renders() -> None:
@@ -112,16 +115,15 @@ def test_flow_run_summary_with_no_end_still_renders() -> None:
 # ------------------------------------------------------------------ CLI
 
 
-def test_cli_inspect_renders_panel_table_and_tree(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_cli_inspect_renders_panel_table_and_tree(tmp_path: Path, capsys: Any) -> None:
     rec = _record_session(tmp_path)
     code = main(["inspect", str(rec.path), "--full"])
     out = capsys.readouterr().out
     assert code == 0
     assert "demo · smoke" in out
     assert "overrides: none" in out
-    assert "Plan" in out and "Code" in out
+    assert "Plan" in out
+    assert "Code" in out
     assert "→ Code" in out
     assert "REJECTED" in out
 
@@ -131,7 +133,8 @@ def test_cli_inspect_step_filter_and_json(tmp_path: Path, capsys: Any) -> None:
     code = main(["inspect", str(rec.path), "--step", "2"])
     out = capsys.readouterr().out
     assert code == 0
-    assert "Code #2" in out and "Plan #1" not in out
+    assert "Code #2" in out
+    assert "Plan #1" not in out
 
     capsys.readouterr()
     code = main(["inspect", str(rec.path), "--json"])
@@ -157,9 +160,5 @@ def test_cli_sessions_on_missing_dir_is_empty(tmp_path: Path, capsys: Any) -> No
 
 
 def test_cli_inspect_missing_session_exits(tmp_path: Path) -> None:
-    try:
+    with pytest.raises(SystemExit, match="session not found"):
         main(["inspect", "does-not-exist", "--dir", str(tmp_path)])
-    except SystemExit as exc:
-        assert "session not found" in str(exc)
-    else:
-        raise AssertionError("expected SystemExit")

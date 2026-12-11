@@ -100,9 +100,7 @@ def _run_npm_ci(directory: Path) -> None:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SidecarInstallError(
-            f"`npm ci` failed to run in {directory}: {exc}"
-        ) from exc
+        raise SidecarInstallError(f"`npm ci` failed to run in {directory}: {exc}") from exc
     if result.returncode != 0:
         tail = (result.stdout + result.stderr)[-2000:]
         raise SidecarInstallError(

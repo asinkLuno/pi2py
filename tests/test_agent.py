@@ -62,13 +62,9 @@ def test_agent_streams_events() -> None:
 
 
 def test_print_response_renders_to_console() -> None:
-    agent = Agent(
-        model="dots3-note-prev", provider=PROVIDER, instructions=["Answer in Chinese."]
-    )
+    agent = Agent(model="dots3-note-prev", provider=PROVIDER, instructions=["Answer in Chinese."])
     buf = io.StringIO()
-    agent.print_response(
-        "用一句话解释什么是 JSONL 协议", console=Console(file=buf, width=80)
-    )
+    agent.print_response("用一句话解释什么是 JSONL 协议", console=Console(file=buf, width=80))
     assert buf.getvalue().strip()
     agent.close()
 
@@ -93,9 +89,7 @@ def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
 
 
 def test_audit_log_records_failures(tmp_path: Path) -> None:
-    agent = Agent(
-        model="no-such-model", provider=PROVIDER, name="bad", audit_dir=tmp_path
-    )
+    agent = Agent(model="no-such-model", provider=PROVIDER, name="bad", audit_dir=tmp_path)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
         agent.run("hello")
     agent.close()
@@ -105,9 +99,7 @@ def test_audit_log_records_failures(tmp_path: Path) -> None:
 
 
 def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
-    agent = Agent(
-        model="dots3-note-prev", provider=PROVIDER, name="s", audit_dir=tmp_path
-    )
+    agent = Agent(model="dots3-note-prev", provider=PROVIDER, name="s", audit_dir=tmp_path)
     events = list(agent.run("hi", stream=True))
     assert events
     # the audit entry is written before the stream's end sentinel, so it

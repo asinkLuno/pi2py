@@ -17,6 +17,7 @@ top of it. Protocol rules (mirroring pi's own RPC mode):
 """
 
 import atexit
+import contextlib
 import json
 import os
 import subprocess
@@ -48,7 +49,7 @@ class SidecarCommandError(PiProcessError):
     """The sidecar rejected a command or reported a command-level error."""
 
 
-class SidecarTimeout(PiProcessError):
+class SidecarTimeout(PiProcessError):  # noqa: N818
     """A command did not receive its response within the timeout."""
 
 
@@ -245,10 +246,8 @@ class PiProcess:
             self._pending.pop(pid, None)
             self._timed_out_ids.append(pid)
         if not self._dead and not self._closing:
-            try:
+            with contextlib.suppress(PiProcessError):
                 self._send({"type": "abort", "id": pid})
-            except PiProcessError:
-                pass
 
     def close(self, timeout: float = _CLOSE_TIMEOUT) -> None:
         """Ask the sidecar to exit (close stdin), then reap it. Idempotent."""
@@ -258,10 +257,8 @@ class PiProcess:
                 return
             self._closing = True
             if not self._dead and proc.stdin is not None:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
-                except (OSError, ValueError):
-                    pass
         if not self._dead:
             _terminate_proc(proc, timeout)
         for t in self._threads:
@@ -280,9 +277,9 @@ class PiProcess:
     # -- internals ----------------------------------------------------------
 
     def _send(self, record: Record) -> None:
-        data = (
-            json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-        ).encode("utf-8")
+        data = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+            "utf-8"
+        )
         with self._write_lock:
             proc = self._proc
             if self._closing or self._dead or proc is None or proc.stdin is None:
@@ -344,17 +341,14 @@ class PiProcess:
         if pending is None:
             if not was_timed_out:
                 self._stderr_lines.append(
-                    "[pi2py] stray response: "
-                    + json.dumps(record, ensure_ascii=False)[:200]
+                    "[pi2py] stray response: " + json.dumps(record, ensure_ascii=False)[:200]
                 )
             return
         if record.get("success"):
             data = record.get("data")
             pending.result = data if isinstance(data, dict) else {}
         else:
-            pending.error = SidecarCommandError(
-                str(record.get("error", "command failed"))
-            )
+            pending.error = SidecarCommandError(str(record.get("error", "command failed")))
         pending.event.set()
 
     def _handle_event(self, record: Record) -> None:
@@ -390,9 +384,7 @@ class PiProcess:
     def _stderr_loop(self, proc: subprocess.Popen[bytes]) -> None:
         assert proc.stderr is not None
         for line in iter(proc.stderr.readline, b""):
-            self._stderr_lines.append(
-                line.decode("utf-8", errors="replace").rstrip("\n")
-            )
+            self._stderr_lines.append(line.decode("utf-8", errors="replace").rstrip("\n"))
 
     def _on_death(self, proc: subprocess.Popen[bytes]) -> None:
         code = proc.wait()

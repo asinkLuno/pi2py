@@ -78,9 +78,7 @@ def _candidates() -> Iterator[str]:
     if found := shutil.which("node"):
         yield found
     home = Path.home()
-    yield from _version_dir_candidates(
-        home / ".nvm" / "versions" / "node", "bin", "node"
-    )
+    yield from _version_dir_candidates(home / ".nvm" / "versions" / "node", "bin", "node")
     yield from _static_candidates(home)
     for fnm_root in (
         home / ".local" / "share" / "fnm" / "node-versions",

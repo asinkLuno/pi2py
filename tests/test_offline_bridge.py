@@ -215,13 +215,7 @@ def test_sidecar_stdin_end_drains_inflight_command() -> None:
     import subprocess
 
     assert NODE is not None
-    script = (
-        Path(__file__).resolve().parent.parent
-        / "src"
-        / "pi2py"
-        / "node"
-        / "sidecar.mjs"
-    )
+    script = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node" / "sidecar.mjs"
     # Send a ping immediately followed by stdin EOF (without trailing LF);
     # response must still arrive before exit.
     res = subprocess.run(
@@ -244,9 +238,9 @@ def test_sidecar_stdin_end_drains_inflight_command() -> None:
 
 
 def test_mcp_server_validates_at_construction_and_preserves_empty_env() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="McpServer needs exactly one of"):
         McpServer()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="McpServer needs exactly one of"):
         McpServer(command="x", url="http://example.com")
 
     srv = McpServer(command="python", args=["-V"], env={})
@@ -362,20 +356,12 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
     (tmp_path / "sidecar.mjs").write_text("// stale script\n", encoding="utf-8")
     (tmp_path / "package.json").write_bytes(
         (
-            Path(__file__).resolve().parent.parent
-            / "src"
-            / "pi2py"
-            / "node"
-            / "package.json"
+            Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node" / "package.json"
         ).read_bytes()
     )
     (tmp_path / "package-lock.json").write_bytes(
         (
-            Path(__file__).resolve().parent.parent
-            / "src"
-            / "pi2py"
-            / "node"
-            / "package-lock.json"
+            Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node" / "package-lock.json"
         ).read_bytes()
     )
     (tmp_path / ".complete").write_text("ok\n", encoding="utf-8")
@@ -391,9 +377,7 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
     assert result_dir == tmp_path
     # Same lockfile means no expensive npm ci needed, yet stale sidecar.mjs is refreshed.
     assert not npm_called
-    assert "// stale script" not in (tmp_path / "sidecar.mjs").read_text(
-        encoding="utf-8"
-    )
+    assert "// stale script" not in (tmp_path / "sidecar.mjs").read_text(encoding="utf-8")
 
 
 def test_agent_thinking_level_forwarded_and_validated() -> None:

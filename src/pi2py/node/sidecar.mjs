@@ -11,6 +11,9 @@
 //     correlate by id, never by order.
 //   * Out-of-band `{ type: "abort", id? }` interrupts an active agent.run.
 //   * Closing stdin drains in-flight commands, closes MCP clients, and exits.
+//   * agent.run accepts `persistSession` (keep the agent resident per
+//     sessionId for multi-turn runs; `session.clear` drops it), and
+//     `timeoutSeconds` (watchdog that aborts a hung run).
 
 import { randomUUID } from "node:crypto";
 
@@ -136,9 +139,11 @@ async function connectMcpServer(def, onDisconnect) {
   client.onclose = evict;
   await client.connect(transport);
   const { tools } = await client.listTools();
+  // toolPrefix namespaces this server's tools (`db_add`, ...); without it a
+  // duplicate name across servers shadows the earlier definition — mcpTools() warns.
+  const prefix = typeof def.toolPrefix === "string" && def.toolPrefix ? `${def.toolPrefix}_` : "";
   const agentTools = tools.map((tool) => ({
-    // shortcut: no cross-server name prefixing; a duplicate name shadows earlier ones
-    name: tool.name,
+    name: `${prefix}${tool.name}`,
     label: tool.name,
     description: tool.description ?? "",
     parameters: Type.Unsafe(tool.inputSchema ?? { type: "object" }),
@@ -163,6 +168,7 @@ async function connectMcpServer(def, onDisconnect) {
 // cache entry so a later run can retry.
 async function mcpTools(defs) {
   const tools = [];
+  const seen = new Set();
   for (const def of defs ?? []) {
     const key = canonicalJson(def);
     if (!mcpConnections.has(key)) {
@@ -179,6 +185,17 @@ async function mcpTools(defs) {
       mcpConnections.set(key, entry);
     }
     const conn = await mcpConnections.get(key);
+    // Cross-server name collisions: without a toolPrefix the later tool
+    // shadows the earlier one — warn loudly instead of failing silently.
+    for (const tool of conn.tools) {
+      if (seen.has(tool.name)) {
+        log(
+          `mcp tool name collision: ${tool.name} shadows an earlier definition; give the server a toolPrefix to disambiguate`,
+        );
+      } else {
+        seen.add(tool.name);
+      }
+    }
     tools.push(...conn.tools);
   }
   return tools;
@@ -195,6 +212,16 @@ async function closeAllMcp() {
   );
 }
 
+// --- resident sessions ----------------------------------------------------
+// `agent.run` with `persistSession: true` + `sessionId` keeps the built
+// agent alive after the run, so later runs on the same sessionId continue
+// the same in-memory transcript (no per-run re-send of history). Entries
+// are LRU-capped; a run with a different model rebuilds the agent but
+// replays the transcript (the old system message rides along — new
+// instructions are ignored). `session.clear` drops an entry.
+const MAX_RESIDENT_SESSIONS = 16;
+const residentAgents = new Map(); // sessionId -> { agent, model }
+
 // Wire shape for forwarded agent events: message_update keeps only the delta
 // (the event's partial message is the whole transcript-so-far — O(n²) bytes
 // over a stream); message_end resyncs complete state.
@@ -209,7 +236,8 @@ function slimAgentEvent(event) {
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-let activeRun = null;
+// Active agent.run handlers by request id — the out-of-band `abort` targets.
+const activeRuns = new Map();
 
 const commands = {
   ping: () => ({ pong: true, node: process.version }),
@@ -233,14 +261,32 @@ const commands = {
     return { emitted: true };
   },
 
-  // Run one prompt to completion on a fresh in-process agent.
+  // Transport test hook: block for `ms` milliseconds (timeout-path tests).
+  sleep: (msg) => {
+    const ms = Math.max(0, Number(msg.ms) || 0);
+    return new Promise((resolve) => setTimeout(() => resolve({ slept: ms }), ms));
+  },
+
+  // Drop a resident agent (see residentAgents); safe on unknown sessions.
+  "session.clear": (msg) => {
+    if (typeof msg.sessionId !== "string") {
+      throw new Error("session.clear needs sessionId");
+    }
+    const dropped = residentAgents.delete(msg.sessionId);
+    return { cleared: true, dropped };
+  },
+
+  // Run one prompt to completion on an in-process agent.
   //
   // `provider` is a models.json custom-provider entry (id, name, baseUrl,
   // api, apiKey, sessionHeader, compat, models[]); `model` picks one of its
   // model ids. `sessionHeader` names a request header that must carry the
   // session id (opencode-go needs `x-opencode-session`).
-  // `mcpServers[]` (command/args/env for stdio, or url for streamable HTTP)
-  // are connected and their tools exposed to the agent.
+  // `mcpServers[]` (command/args/env/toolPrefix for stdio, or url +
+  // toolPrefix for streamable HTTP) are connected and their tools exposed
+  // to the agent. `persistSession: true` + `sessionId` keeps the agent
+  // resident for multi-turn runs; `session.clear` drops it.
+  // `timeoutSeconds` arms a watchdog that aborts a hung run.
   // With `stream: true`, pi AgentEvents are forwarded as event records
   // (tagged with this request's id) before the response.
   "agent.run": async (msg) => {
@@ -297,20 +343,50 @@ const commands = {
     const sessionId = msg.sessionId ?? randomUUID();
     const sessionHeaders = entry.sessionHeader ? { [entry.sessionHeader]: sessionId } : null;
 
-    const agent = new Agent({
-      streamFn: (m, context, options) =>
-        models.streamSimple(m, context, {
-          ...options,
-          ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
-        }),
-      initialState: {
-        model,
-        ...(msg.instructions ? { systemPrompt: msg.instructions } : {}),
-        ...(tools.length > 0 ? { tools } : {}),
-        ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
-      },
-      ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
-    });
+    const buildAgent = (replayMessages) =>
+      new Agent({
+        streamFn: (m, context, options) =>
+          models.streamSimple(m, context, {
+            ...options,
+            ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
+          }),
+        initialState: {
+          model,
+          // A replayed transcript carries its own system message;
+          // instructions only seed a fresh session.
+          ...(msg.instructions && !replayMessages ? { systemPrompt: msg.instructions } : {}),
+          ...(replayMessages ? { messages: replayMessages } : {}),
+          ...(tools.length > 0 ? { tools } : {}),
+          ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
+        },
+        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+      });
+
+    // Resident session (see residentAgents above): same model reuses the
+    // agent and its transcript; a different model rebuilds and replays.
+    const residentKey =
+      msg.persistSession && typeof msg.sessionId === "string" ? msg.sessionId : null;
+    let agent;
+    if (residentKey === null) {
+      agent = buildAgent();
+    } else {
+      const previous = residentAgents.get(residentKey);
+      if (previous && previous.model.id === model.id) {
+        agent = previous.agent;
+        // A later run may change the tool set (AgentState copies on assign):
+        // an explicit — possibly empty — mcpServers[] applies; absent keeps
+        // the session's tools.
+        if (Array.isArray(msg.mcpServers)) agent.state.tools = tools;
+      } else {
+        agent = buildAgent(previous ? previous.agent.state.messages : undefined);
+      }
+      residentAgents.delete(residentKey); // LRU bump to most-recent
+      residentAgents.set(residentKey, { agent, model });
+      if (residentAgents.size > MAX_RESIDENT_SESSIONS) {
+        residentAgents.delete(residentAgents.keys().next().value);
+      }
+    }
+    const previousCount = agent.state.messages.length;
     const unsubscribe = msg.stream
       ? agent.subscribe((event) => {
           try {
@@ -320,15 +396,36 @@ const commands = {
           }
         })
       : null;
-    activeRun = { id: msg.id ?? null, agent };
+    activeRuns.set(msg.id ?? null, { agent });
+    // Optional watchdog: abort a run that exceeds timeoutSeconds so a hung
+    // stream cannot wedge the sidecar. The abort lets prompt() settle, so
+    // the error below reports cleanly instead of the client killing us.
+    const timeoutSeconds = Number.isFinite(msg.timeoutSeconds) ? msg.timeoutSeconds : null;
+    let timedOut = false;
+    const watchdog =
+      timeoutSeconds !== null && timeoutSeconds > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            log(`agent.run exceeded ${timeoutSeconds}s, aborting`);
+            try {
+              agent.abort();
+            } catch (err) {
+              log("watchdog abort failed:", err?.message ?? String(err));
+            }
+          }, timeoutSeconds * 1000)
+        : null;
     try {
       await agent.prompt(msg.input);
       await agent.waitForIdle();
     } finally {
-      if (activeRun?.agent === agent) activeRun = null;
+      if (watchdog) clearTimeout(watchdog);
+      if (activeRuns.get(msg.id ?? null)?.agent === agent) activeRuns.delete(msg.id ?? null);
       unsubscribe?.();
     }
 
+    if (timedOut) {
+      throw new Error(`agent.run timed out after ${timeoutSeconds}s and was aborted`);
+    }
     if (agent.state.errorMessage) {
       throw new Error(agent.state.errorMessage);
     }
@@ -342,6 +439,9 @@ const commands = {
     return {
       content: piAi.contentText(last.content),
       messages: agent.state.messages,
+      // Only this run's messages, so usage stays per-run even as a resident
+      // session's transcript grows.
+      newMessages: agent.state.messages.slice(previousCount),
     };
   },
 
@@ -372,9 +472,27 @@ async function handle(msg) {
 // U+2028/U+2029, which are legal inside JSON strings.
 
 let buf = "";
-// Commands run one at a time: a long agent.run never interleaves with the
-// next command (responses correlate by id, not order).
-let chain = Promise.resolve();
+// Commands queue per chain so a long handler never interleaves within a
+// chain; responses correlate by id, not order. Which chain a command runs
+// on decides its concurrency:
+//   - `session:<id>`: agent.run / session.clear on a resident session — the
+//     session's agent is single-session state, so runs on it serialize.
+//   - null (detached): agent.run without a resident session (a fresh agent
+//     each run) and the stateless `sleep` test hook run concurrently.
+//   - "global": everything else, strictly ordered.
+const chains = new Map(); // chain key -> tail promise
+const detached = new Set(); // in-flight detached promises (drain on exit)
+
+function concurrencyKey(msg) {
+  if (msg.type === "agent.run") {
+    return msg.persistSession && typeof msg.sessionId === "string" ? `session:${msg.sessionId}` : null;
+  }
+  if (msg.type === "session.clear" && typeof msg.sessionId === "string") {
+    return `session:${msg.sessionId}`;
+  }
+  if (msg.type === "sleep") return null;
+  return "global";
+}
 
 function enqueueLine(line) {
   if (line.trim() === "") return;
@@ -382,25 +500,46 @@ function enqueueLine(line) {
   try {
     msg = JSON.parse(line);
   } catch {
-    chain = chain
-      .then(() => send({ type: "response", id: null, success: false, error: "parse error: line is not JSON" }))
-      .catch((err) => log("response send failed:", err?.message ?? String(err)));
+    runChained("global", () =>
+      send({ type: "response", id: null, success: false, error: "parse error: line is not JSON" }),
+    );
     return;
   }
-  // Out-of-band abort interrupts the active run without waiting behind it in `chain`.
+  // Out-of-band abort interrupts its target run without waiting behind any chain.
   if (msg.type === "abort") {
-    if (activeRun && (msg.id === undefined || activeRun.id === msg.id)) {
+    const targets = msg.id === undefined ? [...activeRuns.values()] : [activeRuns.get(msg.id)].filter(Boolean);
+    for (const target of targets) {
       try {
-        activeRun.agent.abort();
+        target.agent.abort();
       } catch (err) {
         log("abort failed:", err?.message ?? String(err));
       }
     }
     return;
   }
-  chain = chain
-    .then(() => handleMessage(msg))
-    .catch((err) => log("line handler failed:", err?.stack ?? String(err)));
+  const key = concurrencyKey(msg);
+  const task = () =>
+    handleMessage(msg).catch((err) => log("line handler failed:", err?.stack ?? String(err)));
+  if (key === null) {
+    const promise = task();
+    detached.add(promise);
+    promise.then(
+      () => detached.delete(promise),
+      () => detached.delete(promise),
+    );
+  } else {
+    runChained(key, task);
+  }
+}
+
+function runChained(key, task) {
+  const tail = (chains.get(key) ?? Promise.resolve())
+    .then(task)
+    .catch((err) => log("chained task failed:", err?.stack ?? String(err)))
+    .then(() => {
+      if (chains.get(key) === tail) chains.delete(key);
+    });
+  chains.set(key, tail);
 }
 
 async function handleMessage(msg) {
@@ -429,7 +568,7 @@ process.stdin.on("end", () => {
   log("stdin closed, draining");
   const hardExit = setTimeout(() => process.exit(0), 3000);
   hardExit.unref();
-  chain
+  Promise.all([...chains.values(), ...detached])
     .then(() => closeAllMcp())
     .finally(() => process.exit(0));
 });

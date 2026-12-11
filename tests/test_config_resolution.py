@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -14,6 +14,9 @@ from pi2py.config import (
     parse_runtime_overrides,
     resolve_node_config,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 TOML = """
 [flow]
@@ -36,7 +39,7 @@ thinking_level = "low"
 """
 
 
-@pytest.fixture()
+@pytest.fixture
 def config(tmp_path: Path) -> FlowConfig:
     path = tmp_path / "pi2py.toml"
     path.write_text(TOML, encoding="utf-8")
@@ -99,9 +102,7 @@ def test_provider_model_shorthand_splits_and_wins() -> None:
     resolved = resolve_node_config(
         "Review",
         defaults=NodeConfig(provider="p-default", model="m-default"),
-        runtime_overrides=parse_runtime_overrides(
-            ["Review.model=openai/gpt-5-mini"]
-        ),
+        runtime_overrides=parse_runtime_overrides(["Review.model=openai/gpt-5-mini"]),
     )
     assert resolved.provider_id == "openai"
     assert resolved.model == "gpt-5-mini"
@@ -124,9 +125,7 @@ def test_explicit_provider_beats_nothing_but_survives_shorthand() -> None:
 
 
 def test_thinking_shorthand_and_repeated_sets_merge() -> None:
-    overrides = parse_runtime_overrides(
-        ["Plan.thinking=max", "Plan.thinking_level=high"]
-    )
+    overrides = parse_runtime_overrides(["Plan.thinking=max", "Plan.thinking_level=high"])
     assert overrides["Plan"]["thinking_level"] == "high"  # last wins
 
 
@@ -135,15 +134,13 @@ def test_thinking_shorthand_and_repeated_sets_merge() -> None:
     ["Plan", "Plan.unknown=x", "=x"],
 )
 def test_malformed_set_strings_are_rejected(bad: str) -> None:
-    with pytest.raises(ValueError, match="--set|invalid"):
+    with pytest.raises(ValueError, match=r"--set|invalid"):
         parse_runtime_overrides([bad])
 
 
 def test_invalid_thinking_level_is_rejected_in_toml(tmp_path: Path) -> None:
     path = tmp_path / "pi2py.toml"
-    path.write_text(
-        "[nodes.Plan]\nthinking_level = \"ultra\"\n", encoding="utf-8"
-    )
+    path.write_text('[nodes.Plan]\nthinking_level = "ultra"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="thinking_level"):
         load_flow_config(path)
 

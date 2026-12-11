@@ -22,24 +22,28 @@ from pi2py.flow import Flow, PiDeps, ask
 from pydantic import BaseModel
 from pydantic_graph import BaseNode, End
 
+
 class Draft(BaseModel):
     task: str
     plan: str = ""
+
 
 class Plan(BaseNode[Draft, PiDeps, str]):
     """architect：拆任务、出方案"""
 
     async def run(self, ctx) -> "Code":
         ctx.state.plan = ask(
-            ctx, f"任务：{ctx.state.task}，给出 3 步内的方案",
+            ctx,
+            f"任务：{ctx.state.task}，给出 3 步内的方案",
             instructions="你是架构师，只输出方案。",
             name="plan",
         ).content
         return Code()
 
+
 flow = Flow(state_type=Draft, output_type=str, name="plan-code")
-flow.add(Plan, Code, Review)          # 第一个是入口节点
-print(flow.render())                   # Mermaid 文本
+flow.add(Plan, Code, Review)  # 第一个是入口节点
+print(flow.render())  # Mermaid 文本
 code = flow.run(
     Draft(task="写一个按天切分 JSONL 的函数"),
     deps=PiDeps(model="dots3-note-prev", provider=PROVIDER),

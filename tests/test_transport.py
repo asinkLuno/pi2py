@@ -128,12 +128,10 @@ def test_on_record_taps_both_directions() -> None:
     with PiProcess(on_record=lambda d, r: seen.append((d, r))) as process:
         assert process.request("echo", {"payload": 1})["echo"] == 1
     # rx taps land before dispatch, so everything is in by the time run() returns
-    assert seen[0][0] == "rx" and seen[0][1]["type"] == "ready"
+    assert seen[0][0] == "rx"
+    assert seen[0][1]["type"] == "ready"
     assert ("tx", {"id": "0", "type": "echo", "payload": 1}) in seen
-    assert any(
-        d == "rx" and r.get("type") == "response" and r.get("id") == "0"
-        for d, r in seen
-    )
+    assert any(d == "rx" and r.get("type") == "response" and r.get("id") == "0" for d, r in seen)
 
 
 def test_on_record_raising_is_contained() -> None:
