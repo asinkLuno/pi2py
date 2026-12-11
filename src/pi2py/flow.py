@@ -19,8 +19,9 @@ pydantic-graph is an optional dependency::
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Self, cast
@@ -28,6 +29,13 @@ from typing import Any, Literal, Self, cast
 from rich.console import Console
 
 from pi2py.agent import Agent, McpServer, RunOutput, ThinkingLevel
+from pi2py.config import (
+    DEFAULT_THINKING_LEVELS,
+    NodeConfig,
+    parse_runtime_overrides,
+    resolve_node_config,
+)
+from pi2py.session import JsonlSessionRecorder
 from pi2py.transport import PiProcess
 
 try:
@@ -38,10 +46,24 @@ except ModuleNotFoundError as exc:  # pragma: no cover - missing extra
 
 __all__ = ("Flow", "PiDeps", "ask")
 
+_now_ms = lambda: int(time.time() * 1000)  # noqa: E731 — one-liner used at three call sites
+
+_current_recorder: ContextVar[JsonlSessionRecorder | None] = ContextVar(
+    "pi2py_session_recorder", default=None
+)
+"""The recorder of the flow run currently executing in this context."""
+_current_round: ContextVar[int] = ContextVar("pi2py_step_round", default=0)
+"""Review-loop round the current step belongs to (nodes may set it)."""
+_current_transition: ContextVar[str] = ContextVar(
+    "pi2py_step_transition", default=""
+)
+"""Edge the previous step took (set by Flow between steps); informational."""
+
 Direction = Literal["TB", "LR", "RL", "BT"]
 """Mermaid state-diagram direction (``TB`` top-bottom, ``LR`` left-right)."""
 
 
+@dataclass(kw_only=True)
 @dataclass(kw_only=True)
 class PiDeps:
     """Flow-wide pi configuration, shared by every node.
@@ -49,7 +71,8 @@ class PiDeps:
     ``model``/``provider`` are what :class:`Agent` takes (``provider`` is a
     models.json custom-provider entry). Every field can be overridden per
     :func:`ask` call; the agent settings that are not overridden fall back to
-    these.
+    these. ``node_configs`` (layer 2) and ``runtime_overrides`` (layer 3)
+    sit on top of these defaults — see :func:`~pi2py.config.resolve_node_config`.
     """
 
     model: str
@@ -59,6 +82,16 @@ class PiDeps:
     thinking_level: ThinkingLevel | None = None
     mcp_servers: Sequence[McpServer] | None = None
     audit_dir: str | Path | None = None
+    providers: Mapping[str, Mapping[str, object]] | None = None
+    """Named provider registry (models.json entries), keyed by provider id."""
+    node_configs: Mapping[str, NodeConfig] | None = None
+    """Layer-2 per-node config: ``{"Plan": NodeConfig(thinking_level="high")}``."""
+    runtime_overrides: Sequence[str] = ()
+    """Layer-3 ``--set`` strings, e.g. ``("Plan.thinking=max",)``."""
+    session_dir: str | Path | None = None
+    """When set, every ``Flow.run`` records one JSONL session file there."""
+    on_step: Callable[[dict[str, Any]], None] | None = None
+    """Callback invoked with each step record as it is written."""
 
 
 def ask(
@@ -68,6 +101,7 @@ def ask(
     instructions: str | Sequence[str] | None = None,
     skills: Sequence[str | Path] | None = None,
     name: str | None = None,
+    node: str | None = None,
     model: str | None = None,
     provider: Mapping[str, object] | None = None,
     thinking_level: ThinkingLevel | None = None,
@@ -79,6 +113,15 @@ def ask(
     The agent is built per call but reuses ``ctx.deps.process`` — one sidecar
     for the whole flow — and ``name`` labels the audit log entry, so it is
     worth passing (it defaults to ``"run"``).
+
+    ``node`` names the flow node this call belongs to (defaults to ``name``);
+    it selects the layer-2/layer-3 config for this step and is what the
+    session log's ``node`` field records. Explicit ``model``/``provider``/
+    ``thinking_level`` arguments win over every config layer.
+
+    When ``ctx.deps.session_dir`` is set the call is recorded as one ``step``
+    line — effective config, timing, usage, transition — and ``on_step``
+    fires with the record.
     """
     deps = ctx.deps
     if not isinstance(deps, PiDeps):
@@ -86,19 +129,98 @@ def ask(
             "flow nodes need PiDeps as graph deps; "
             "pass Flow.run(..., deps=PiDeps(model=..., provider=...))"
         )
-    agent = Agent(
-        model=model or deps.model,
-        provider=provider or deps.provider,
-        instructions=instructions,
-        skills=skills,
-        mcp_servers=mcp_servers if mcp_servers is not None else deps.mcp_servers,
-        thinking_level=thinking_level or deps.thinking_level,
-        name=name,
-        audit_dir=audit_dir or deps.audit_dir,
-        process=deps.process,
+    node_name = node or name or "run"
+    overrides = parse_runtime_overrides(deps.runtime_overrides)
+    effective = resolve_node_config(
+        node_name,
+        defaults=NodeConfig(
+            provider=str(deps.provider.get("id", "default")),
+            model=deps.model,
+            thinking_level=deps.thinking_level or "default",
+        ),
+        node_configs=dict(deps.node_configs or {}),
+        runtime_overrides=overrides,
     )
-    return agent.run(prompt)
 
+    # Explicit ask() arguments sit above every config layer.
+    cfg_model = model or effective.model or deps.model
+    cfg_provider = provider
+    if cfg_provider is None:
+        provider_id = effective.provider_id
+        if provider_id and str(deps.provider.get("id", "")) != provider_id:
+            named = (deps.providers or {}).get(provider_id)
+            cfg_provider = dict(named) if named else deps.provider
+        else:
+            cfg_provider = deps.provider
+    cfg_thinking = thinking_level
+    if cfg_thinking is None:
+        raw_level = effective.thinking_level
+        cfg_thinking = (
+            raw_level
+            if raw_level in DEFAULT_THINKING_LEVELS
+            else deps.thinking_level
+        )
+
+    started_at = _now_ms()
+    recorder = _current_recorder.get()
+    error: BaseException | None = None
+    output: RunOutput | None = None
+    try:
+        agent = Agent(
+            model=cfg_model,
+            provider=cfg_provider,
+            instructions=instructions,
+            skills=skills,
+            mcp_servers=mcp_servers if mcp_servers is not None else deps.mcp_servers,
+            thinking_level=cfg_thinking if isinstance(cfg_thinking, str) else None,
+            name=name,
+            audit_dir=audit_dir or deps.audit_dir,
+            process=deps.process,
+        )
+        output = agent.run(prompt)
+        return output
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        finished_at = _now_ms()
+        if recorder is not None:
+            usage = output.usage if output is not None else None
+            record = recorder.record_step(
+                node=node_name,
+                round_=_current_round.get(),
+                started_at=started_at,
+                finished_at=finished_at,
+                effective_config={
+                    "providerId": effective.provider_id,
+                    "model": cfg_model,
+                    "thinkingLevel": (
+                        cfg_thinking
+                        if isinstance(cfg_thinking, str)
+                        else "default"
+                    ),
+                },
+                transition=_current_transition.get(""),
+                instructions=(
+                    instructions
+                    if isinstance(instructions, str) or instructions is None
+                    else "\n".join(instructions)
+                ),
+                prompt=prompt,
+                output=output.content if output is not None else "",
+                usage={
+                    k: v
+                    for k, v in (usage or {}).items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                },
+                status="error" if error is not None else "ok",
+                error=None if error is None else repr(error),
+            )
+            if output is not None:
+                output.elapsed_ms = finished_at - started_at
+                output.session_path = recorder.path
+            if deps.on_step is not None:
+                deps.on_step(record)
 
 class Flow[StateT, OutT]:
     """A pydantic-graph graph of pi nodes, built from node return annotations.
@@ -212,17 +334,56 @@ class Flow[StateT, OutT]:
             proc = PiProcess()
             proc.start()
             deps = replace(deps, process=proc)
+        owns_session = deps.session_dir is not None
+        recorder: JsonlSessionRecorder | None = None
+        if owns_session and _current_recorder.get() is None:
+            recorder = JsonlSessionRecorder(
+                deps.session_dir,
+                flow_name=self._name or "flow",
+                model=deps.model,
+                default_thinking_level=deps.thinking_level or "default",
+                runtime_overrides=list(deps.runtime_overrides),
+            )
+            token = _current_recorder.set(recorder)
+        status = "ok"
+        total_usage = {"input": 0, "output": 0, "total": 0}
+
+        def _step_total(step: dict[str, Any]) -> None:
+            Flow._accumulate(total_usage, step)
+            if deps.on_step is not None:
+                deps.on_step(step)
+
         try:
-            return _drive(
+            result = _drive(
                 graph,
                 state,
-                deps,
+                replace(deps, on_step=_step_total),
                 entry if entry is not None else self._nodes[0](),
                 console=console or Console(quiet=not verbose),
             )
+        except BaseException:
+            status = "error"
+            raise
         finally:
+            if recorder is not None:
+                rounds = getattr(state, "rounds", 0)
+                recorder.finish(
+                    total_usage=total_usage,
+                    rounds=int(rounds) if isinstance(rounds, (int, float)) else 0,
+                    status=status,
+                )
+                _current_recorder.reset(token)
             if owns_process and deps.process is not None:
                 deps.process.close()
+        return result
+
+    @staticmethod
+    def _accumulate(total_usage: dict[str, int], step: dict[str, Any]) -> None:
+        """Sum step usage into the run total (ints only, booleans excluded)."""
+        for key in total_usage:
+            value = (step.get("usage") or {}).get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total_usage[key] = int(total_usage[key] + value)
 
 
 def _drive[StateT, OutT](

@@ -133,6 +133,10 @@ class RunOutput:
     content: str
     usage: dict | None = None
     messages: list[dict] = field(default_factory=list)
+    elapsed_ms: int = 0
+    """Wall-clock duration of the whole run, in milliseconds."""
+    session_path: Path | None = None
+    """Session ``.jsonl`` this run's step was recorded to, when recording is on."""
 
 
 @dataclass
@@ -292,6 +296,7 @@ class Agent:
         payload = {**self._payload, "instructions": instructions, "input": input}
         if stream:
             return self._run_streaming(payload)
+        started = time.monotonic()
         try:
             data = self._ensure_process().request("agent.run", payload)
         except BaseException as exc:
@@ -304,6 +309,7 @@ class Agent:
             content=str(data.get("content", "")),
             usage=_total_usage(messages) or None,
             messages=messages,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
         )
 
     def print_response(
