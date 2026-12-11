@@ -22,6 +22,7 @@ from typing import Literal, Self, overload
 
 from rich.console import Console
 
+from pi2py.config import THINKING_LEVELS, ThinkingLevel
 from pi2py.render import RunPrinter
 from pi2py.transport import PiProcess, Record
 
@@ -30,9 +31,6 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 # Extra seconds the transport waits past the sidecar watchdog before giving
 # up on its own, so an aborted run's error response can arrive first.
 _WATCHDOG_GRACE = 10.0
-
-ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
@@ -249,10 +247,10 @@ class _AgentCore:
         audit_dir: str | Path | None,
         owns_process: bool,
     ) -> None:
-        if thinking_level is not None and thinking_level not in _THINKING_LEVELS:
+        if thinking_level is not None and thinking_level not in THINKING_LEVELS:
             raise ValueError(
                 f"invalid thinking_level {thinking_level!r}; "
-                f"expected one of {sorted(_THINKING_LEVELS)}"
+                f"expected one of {sorted(THINKING_LEVELS)}"
             )
         if persist_session and session_id is None:
             raise ValueError("persist_session=True needs a session_id")
