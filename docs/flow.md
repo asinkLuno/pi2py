@@ -72,6 +72,49 @@ code = flow.run(
 
 `▸ 名字` 带 spinner 一直转到该节点结束，名字后面是耗时；`verbose=False` 静音。这行日志来自 `Flow.run` 自己按 task 步进（`graph.iter()` + `run.next()`），不是 pydantic-graph 的埋点——一个 flow 大半时间在等模型，不打印就跟卡死一样。
 
+## 三层参数配置与 Session 记录
+
+不同节点可以指定不同模型与推理档位，且业务节点代码不用动。三层优先级从低到高：
+全局默认（`pi2py.toml` 的 `[defaults]` 或 `PiDeps` 字段）→ 节点级（`[nodes.<Name>]` 或
+`PiDeps.node_configs`）→ CLI 运行时覆盖（`pi2py run --set Plan.thinking=max`）。
+
+```toml
+# pi2py.toml
+[flow]
+name = "plan-code-review"
+max_rounds = 2
+session_dir = "logs/sessions"
+
+[defaults]
+provider = "dianxian-note"
+model = "dots3-note-prev"
+thinking_level = "medium"
+
+[nodes.Review]
+model = "dots3-note-fast"
+thinking_level = "low"
+```
+
+`PiDeps(node_configs={"Review": NodeConfig(model="dots3-note-fast", thinking_level="low")})`
+等价于 `[nodes.Review]`。`model` 支持 `provider_id/model_id` 简写；非法
+`thinking_level` 在加载和 `--set` 时都会报 `ValueError`。
+
+`session_dir` 设置后每次运行追加写一个独立 `.jsonl`
+（`<时间戳>_<流程名>_<6位hex>.jsonl`）：第 1 行会话头、每节点一行 `step`
+（生效配置、耗时、Token、跳转边，`status=error` 时带异常信息）、最后在 `finally`
+里保证写出的 `session_end` 汇总。**密钥字段（apiKey 等）绝不落盘**。
+
+离线复盘用 CLI：
+
+```bash
+pi2py sessions                       # 最近会话列表（Rich 表格）
+pi2py inspect <session_id_or_path>   # 总耗时/Token/瓶颈节点 + 节点占比条 + 步骤树
+pi2py inspect <file> --full          # 展开每步的 prompt / output
+pi2py inspect <file> --json          # 原始 JSONL 输出
+```
+
+`PiDeps.on_step` 回调拿到每条 step 记录（dict），可自行转发到监控管道。
+
 ## 已知边界
 
 - **循环要自己设上限**：`Review` 打回 `Code` 的边是合法图，没有「不收敛就报错」这回事。示例里用 `MAX_ROUNDS` 兜底。

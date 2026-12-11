@@ -8,6 +8,7 @@ nav:
   - Sidecar 机制: sidecar.md
   - 工具调用（MCP）: tools-mcp.md
   - 流程编排（pydantic-graph）: flow.md
+  - 框架 API 速查: framework-api.md
 markdown_extensions:
   - admonition
   - pymdownx.superfences:

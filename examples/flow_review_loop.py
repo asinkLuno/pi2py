@@ -16,6 +16,7 @@ from _provider import MODEL, PROVIDER
 from pydantic import BaseModel
 from pydantic_graph import BaseNode, End
 
+from pi2py.config import NodeConfig
 from pi2py.flow import Flow, PiDeps, ask
 
 MAX_ROUNDS = 2
@@ -92,7 +93,16 @@ def main() -> None:
         return
 
     state = Draft(task="写一个把 JSONL 日志按天切分的函数")
-    code = flow.run(state, deps=PiDeps(model=MODEL, provider=PROVIDER))
+    deps = PiDeps(
+        model=MODEL,
+        provider=PROVIDER,
+        node_configs={
+            "plan": NodeConfig(thinking_level="high"),
+            "review": NodeConfig(model=MODEL, thinking_level="low"),
+        },
+        session_dir="logs/sessions",
+    )
+    code = flow.run(state, deps=deps)
 
     print(f"rounds: {state.rounds}")
     print(code)
