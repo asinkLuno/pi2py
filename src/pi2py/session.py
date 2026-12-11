@@ -236,7 +236,10 @@ class SessionDetail:
 
     @property
     def total_elapsed_ms(self) -> int:
-        return int((self.end or {}).get("totalElapsedMs", 0) or 0)
+        from_end = int((self.end or {}).get("totalElapsedMs", 0) or 0)
+        if from_end:
+            return from_end
+        return sum(int(s.get("elapsedMs", 0) or 0) for s in self.steps)
 
     @property
     def total_usage(self) -> dict[str, int]:

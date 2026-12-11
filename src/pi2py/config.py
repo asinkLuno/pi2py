@@ -233,8 +233,6 @@ def resolve_node_config(
     node_configs = dict(node_configs or {})
     runtime_overrides = runtime_overrides or {}
 
-    layer1 = defaults
-    layer2 = node_configs.get(node_name, NodeConfig())
     def _layer(raw: dict[str, str]) -> NodeConfig:
         return NodeConfig(
             provider=raw.get("provider"),

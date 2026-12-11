@@ -35,6 +35,7 @@ from pi2py.config import (
     parse_runtime_overrides,
     resolve_node_config,
 )
+from pi2py.render_flow import summary_line
 from pi2py.session import JsonlSessionRecorder
 from pi2py.transport import PiProcess
 
@@ -344,11 +345,15 @@ class Flow[StateT, OutT]:
                 runtime_overrides=list(deps.runtime_overrides),
             )
             token = _current_recorder.set(recorder)
+            token = _current_recorder.set(recorder)
+        run_console = console or Console(quiet=not verbose)
         status = "ok"
         total_usage = {"input": 0, "output": 0, "total": 0}
 
         def _step_total(step: dict[str, Any]) -> None:
             Flow._accumulate(total_usage, step)
+            if run_console.is_terminal and verbose:
+                run_console.print(summary_line(step))
             if deps.on_step is not None:
                 deps.on_step(step)
 
@@ -358,7 +363,7 @@ class Flow[StateT, OutT]:
                 state,
                 replace(deps, on_step=_step_total),
                 entry if entry is not None else self._nodes[0](),
-                console=console or Console(quiet=not verbose),
+                console=run_console,
             )
         except BaseException:
             status = "error"
