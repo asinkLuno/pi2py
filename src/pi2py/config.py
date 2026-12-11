@@ -19,6 +19,7 @@ and :class:`EffectiveStepConfig` only names them.
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -168,7 +169,7 @@ def _check_thinking(value: object, where: str) -> str:
 
 
 def parse_runtime_overrides(
-    overrides: "list[str] | tuple[str, ...]",
+    overrides: Sequence[str],
 ) -> dict[str, dict[str, str]]:
     """Parse ``--set`` strings into ``{NodeOrDefaults: {field: value}}``.
 
@@ -210,13 +211,13 @@ def resolve_node_config(
     node_name: str,
     *,
     defaults: NodeConfig | None = None,
-    node_configs: "dict[str, NodeConfig] | None" = None,
-    runtime_overrides: "dict[str, dict[str, str]] | None" = None,
+    node_configs: dict[str, NodeConfig] | None = None,
+    runtime_overrides: dict[str, dict[str, str]] | None = None,
     fallback_provider_id: str = "default",
     fallback_model: str = "",
     fallback_thinking_level: str = "default",
-    fallback_skills: "list[str] | tuple[str, ...] | None" = None,
-    fallback_mcp_servers: "list[str] | tuple[str, ...] | None" = None,
+    fallback_skills: list[str] | tuple[str, ...] | None = None,
+    fallback_mcp_servers: list[str] | tuple[str, ...] | None = None,
 ) -> EffectiveStepConfig:
     """Merge the three config layers for one node (low -> high priority).
 
@@ -234,8 +235,17 @@ def resolve_node_config(
 
     layer1 = defaults
     layer2 = node_configs.get(node_name, NodeConfig())
-    layer3 = NodeConfig(**runtime_overrides.get(node_name, {}))
-    layer3_defaults = NodeConfig(**runtime_overrides.get("defaults", {}))
+    def _layer(raw: dict[str, str]) -> NodeConfig:
+        return NodeConfig(
+            provider=raw.get("provider"),
+            model=raw.get("model"),
+            thinking_level=raw.get("thinking_level"),
+        )
+
+    layer1 = defaults
+    layer2 = node_configs.get(node_name, NodeConfig())
+    layer3 = _layer(runtime_overrides.get(node_name, {}))
+    layer3_defaults = _layer(runtime_overrides.get("defaults", {}))
 
     merged = _merge_layers(
         layer1, layer3_defaults, layer2, layer3

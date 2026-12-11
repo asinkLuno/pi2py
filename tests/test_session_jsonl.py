@@ -133,7 +133,7 @@ def test_every_line_ends_with_newline_and_utf8(tmp_path: Path) -> None:
     raw = rec.path.read_bytes()
     assert raw.endswith(b"\n")
     assert b"\r" not in raw
-    assert "中文提示".encode("utf-8") in raw
+    assert "中文提示".encode() in raw
 
 
 def test_no_credentials_ever_hit_disk(tmp_path: Path) -> None:

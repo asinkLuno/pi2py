@@ -46,7 +46,7 @@ except ModuleNotFoundError as exc:  # pragma: no cover - missing extra
 
 __all__ = ("Flow", "PiDeps", "ask")
 
-_now_ms = lambda: int(time.time() * 1000)  # noqa: E731 — one-liner used at three call sites
+_now_ms = lambda: int(time.time() * 1000)
 
 _current_recorder: ContextVar[JsonlSessionRecorder | None] = ContextVar(
     "pi2py_session_recorder", default=None
@@ -155,11 +155,10 @@ def ask(
     cfg_thinking = thinking_level
     if cfg_thinking is None:
         raw_level = effective.thinking_level
-        cfg_thinking = (
-            raw_level
-            if raw_level in DEFAULT_THINKING_LEVELS
-            else deps.thinking_level
-        )
+        if raw_level in DEFAULT_THINKING_LEVELS:
+            cfg_thinking = cast("ThinkingLevel", raw_level)
+        else:
+            cfg_thinking = deps.thinking_level
 
     started_at = _now_ms()
     recorder = _current_recorder.get()
@@ -380,10 +379,10 @@ class Flow[StateT, OutT]:
     @staticmethod
     def _accumulate(total_usage: dict[str, int], step: dict[str, Any]) -> None:
         """Sum step usage into the run total (ints only, booleans excluded)."""
-        for key in total_usage:
+        for key, acc in total_usage.items():
             value = (step.get("usage") or {}).get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
-                total_usage[key] = int(total_usage[key] + value)
+                total_usage[key] = int(acc + value)
 
 
 def _drive[StateT, OutT](

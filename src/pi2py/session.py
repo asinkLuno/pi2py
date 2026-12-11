@@ -17,7 +17,6 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,7 +36,7 @@ __all__ = (
 SESSION_VERSION = 1
 """Protocol version stamped into the session header line."""
 
-_SENSITIVE_KEY_RE = re.compile(r"apikey|api_key|authorization|secret|token", re.I)
+_SENSITIVE_KEY_RE = re.compile(r"apikey|api_key|authorization|secret|token", re.IGNORECASE)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -85,7 +84,7 @@ class JsonlSessionRecorder:
         task: str = "",
         model: str = "",
         default_thinking_level: str = "default",
-        runtime_overrides: "list[str] | tuple[str, ...]" = (),
+        runtime_overrides: list[str] | tuple[str, ...] = (),
         clock: Any = datetime.now,
     ) -> None:
         session_dir = Path(session_dir)
