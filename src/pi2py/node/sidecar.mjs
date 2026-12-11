@@ -312,6 +312,24 @@ const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhi
 // Active agent.run handlers by request id — the out-of-band `abort` targets.
 const activeRuns = new Map();
 
+// Shared result envelope for agent.run and agent.continue: final assistant
+// text, the full transcript, and only-this-run messages (usage stays per-run
+// even as a resident session's transcript grows).
+function runResult(piAi, agent, previousCount) {
+  const last = agent.state.messages.findLast((m) => m.role === "assistant");
+  if (!last) {
+    throw new Error("agent produced no assistant message");
+  }
+  if (last.stopReason === "error" || last.stopReason === "aborted") {
+    throw new Error(`agent stopped with reason: ${last.stopReason}`);
+  }
+  return {
+    content: piAi.contentText(last.content),
+    messages: agent.state.messages,
+    newMessages: agent.state.messages.slice(previousCount),
+  };
+}
+
 const commands = {
   ping: () => ({ pong: true, node: process.version }),
 
@@ -513,21 +531,42 @@ const commands = {
     if (agent.state.errorMessage) {
       throw new Error(agent.state.errorMessage);
     }
-    const last = agent.state.messages.findLast((m) => m.role === "assistant");
-    if (!last) {
-      throw new Error("agent produced no assistant message");
-    }
-    if (last.stopReason === "error" || last.stopReason === "aborted") {
-      throw new Error(`agent stopped with reason: ${last.stopReason}`);
-    }
-    return {
-      content: piAi.contentText(last.content),
-      messages: agent.state.messages,
-      // Only this run's messages, so usage stays per-run even as a resident
-      // session's transcript grows.
-      newMessages: agent.state.messages.slice(previousCount),
-    };
+    return runResult(piAi, agent, previousCount);
   },
+
+  "agent.steer": (msg) => {
+    if (typeof msg.sessionId !== "string") {
+      throw new Error("agent.steer requires sessionId");
+    }
+    const entry = residentAgents.get(msg.sessionId);
+    if (!entry) {
+      throw new Error(`no resident session ${msg.sessionId} (steer needs persistSession)`);
+    }
+    const message = { role: "user", content: [{ type: "text", text: String(msg.text ?? "") }] };
+    if (msg.followUp) {
+      entry.agent.followUp(message);
+    } else {
+      entry.agent.steer(message);
+    }
+    return { steered: true };
+  },
+
+  "agent.continue": async (msg) => {
+    if (typeof msg.sessionId !== "string") {
+      throw new Error("agent.continue requires sessionId");
+    }
+    const entry = residentAgents.get(msg.sessionId);
+    if (!entry) {
+      throw new Error(`no resident session ${msg.sessionId} (continue needs persistSession)`);
+    }
+    const { piAi } = await loadPi();
+    const agent = entry.agent;
+    const previousCount = agent.state.messages.length;
+    await agent.continue();
+    await agent.waitForIdle();
+    return runResult(piAi, agent, previousCount);
+  },
+
 
   die: (msg) => {
     log("die command received");
@@ -572,6 +611,9 @@ function concurrencyKey(msg) {
     return msg.persistSession && typeof msg.sessionId === "string" ? `session:${msg.sessionId}` : null;
   }
   if (msg.type === "session.clear" && typeof msg.sessionId === "string") {
+    return `session:${msg.sessionId}`;
+  }
+  if (msg.type === "agent.continue" && typeof msg.sessionId === "string") {
     return `session:${msg.sessionId}`;
   }
   if (msg.type === "sleep") return null;

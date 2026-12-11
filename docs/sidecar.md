@@ -67,9 +67,10 @@ sequenceDiagram
 协议仿 pi 自己的 RPC 模式（`packages/coding-agent/docs/rpc.md`），三条不变量：
 
 - **stdout 只走协议**。一条 JSON 一个记录，严格 LF 分帧（CRLF 仅在收端容忍）。诊断一律走 stderr——两端的 JSON 解析器都**不许用 readline**，因为它还会按 U+2028/U+2029（JSON 字符串里合法）切行。
-- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它。sidecar 内部按"并发链"调度：普通命令（`ping`/`selfcheck`/MCP 连接等）共享一条 global 链严格顺序执行；`agent.run` 不带常驻 session 时各自新建 agent，**并发执行**；同一常驻 session 的 `agent.run` 与 `session.clear` 排在该 session 自己的链上顺序执行（session 的 transcript 是共享状态）。Python 侧用 `id → pending` 表 + `threading.Event`（线程版）或 `asyncio.Future`（asyncio 版）做异步匹配。
+- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它。sidecar 内部按"并发链"调度：普通命令（`ping`/`selfcheck`/MCP 连接等）共享一条 global 链严格顺序执行；`agent.run` 不带常驻 session 时各自新建 agent，**并发执行**；同一常驻 session 的 `agent.run`、`agent.continue` 与 `session.clear` 排在该 session 自己的链上顺序执行（session 的 transcript 是共享状态）。Python 侧用 `id → pending` 表 + `threading.Event`（线程版）或 `asyncio.Future`（asyncio 版）做异步匹配。
 - **关 stdin 即优雅退出**。sidecar 收到 stdin `end` 后先等待在途命令排空、关闭已连的 MCP client，再 `exit(0)`。
 - **超时中断，双层看门狗**：Python 侧请求超时时发送带外控制帧 `{"type": "abort", "id": "..."}`（不进任何命令链），sidecar 按 id 找到对应 run 触发 `agent.abort()`（不带 id 则 abort 全部活跃 run）。另外 `agent.run` 的 payload 可带 `timeoutSeconds`：sidecar 自己起 setTimeout 看门狗，超时先 abort 再报错——Python 门面的 `run_timeout` 参数走的就是这一层（传输层等待预算 = `timeoutSeconds` + 10s 宽限），比杀进程温和且协议不乱。
+- **中途转向不打断 run**。`agent.steer`（`sessionId` + `text`，`followUp: true` 则排队到本轮结束后）把文本作为 user 消息注入 sidecar 里该常驻 session 的 in-flight run，下一次模型请求即带上它——命令本身走 global 链，不等该 session 链上的 run 排空；`agent.continue` 则把该 session 的 agent 继续 run（转交排队中的 steer/followUp，或从被打断的 user/tool-result 消息续生成），结果包与 `agent.run` 同构（`runResult` 共享）。
 
 ### 记录类型（sidecar → Python）
 

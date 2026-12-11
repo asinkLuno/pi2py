@@ -310,3 +310,32 @@ def test_sync_agent_matches_async_payload() -> None:
     _, async_payload, async_timeout = async_fake.calls[0]
     assert sync_payload == async_payload
     assert sync_timeout == async_timeout
+
+
+def test_async_agent_steer_and_continue_require_resident_session() -> None:
+    agent = AsyncAgent(model="m", provider={"id": "p"})
+
+    async def main() -> None:
+        await agent.steer("mid-run guidance")
+
+    with pytest.raises(ValueError, match="persist_session"):
+        asyncio.run(main())
+
+
+def test_async_agent_steer_and_continue_payloads() -> None:
+    proc = FakeAsyncProcess()
+    agent = AsyncAgent(
+        model="m", provider={"id": "p"}, session_id="s1", persist_session=True, process=proc
+    )
+
+    async def main() -> dict:
+        await agent.steer("focus on performance")
+        await agent.steer("queue this", follow_up=True)
+        return await agent.continue_run()
+    out = asyncio.run(main())
+    assert [(c, p) for c, p, _ in proc.calls] == [
+        ("agent.steer", {"sessionId": "s1", "text": "focus on performance", "followUp": False}),
+        ("agent.steer", {"sessionId": "s1", "text": "queue this", "followUp": True}),
+        ("agent.continue", {"sessionId": "s1"}),
+    ]
+    assert out.content == "ok"

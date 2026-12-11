@@ -68,6 +68,26 @@ agent.run("我最喜欢什么颜色？")          # 同一 session，记得上�
 agent.clear_session()                    # 主动丢弃该会话（也可换 session_id 开新的）
 ```
 
+
+## 中途转向 / 续跑
+
+常驻 session 还支持 pi 的两个原生运行时操作（都需要 `session_id` + `persist_session=True`）：
+
+```python
+import threading
+
+# steer：run 进行中从另一个线程注入补充指示，不打断当前 run，
+# 文本在下一次模型请求时作为 user 消息生效
+thread = threading.Thread(target=lambda: agent.run("长任务"))
+thread.start()
+agent.steer("顺便注意性能")            # follow_up=True 则等本轮结束后才投递
+thread.join()
+
+# continue_run：不开新话题，让会话继续——投递排队的 follow-up/steering，
+# 或从被打断（abort/出错）后未得到回答的 user 消息续生成
+resumed = agent.continue_run()
+```
+
 ## asyncio 版
 
 同步门面之外还有完整的异步栈：`AsyncPiProcess`（asyncio 传输）与 `AsyncAgent`（同构门面，方法是协程、`run(stream=True)` 是 async generator）：

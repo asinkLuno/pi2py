@@ -126,6 +126,40 @@ class AsyncAgent(_AgentCore):
             return self._run_streaming(payload)
         return self._run(payload)
 
+    async def steer(self, text: str, *, follow_up: bool = False) -> None:
+        """Inject guidance into a resident session's in-flight run.
+
+        See :meth:`Agent.steer` for the semantics; here ``run`` is an
+        awaited task and ``steer`` is a coroutine callable while it is in
+        flight. ``follow_up=True`` queues the text for after the current
+        run completes. Requires ``session_id`` and ``persist_session=True``.
+        """
+        session_id = self._require_resident("steer")
+        await (await self._ensure_process()).request(
+            "agent.steer",
+            {"sessionId": session_id, "text": text, "followUp": follow_up},
+        )
+
+    async def continue_run(self) -> RunOutput:
+        """Continue the resident session's transcript.
+
+        See :meth:`Agent.continue_run`: delivers queued steering/follow-up
+        messages, or restarts generation from an unanswered user or
+        tool-result message. Requires ``session_id`` and
+        ``persist_session=True``; audited like any run.
+        """
+        session_id = self._require_resident("continue_run")
+        started = time.monotonic()
+        try:
+            data = await (await self._ensure_process()).request(
+                "agent.continue", {"sessionId": session_id}, timeout=self._wait_timeout()
+            )
+        except BaseException as exc:
+            write_audit(self._audit_dir, self._name, "(continue)", None, exc)
+            raise
+        write_audit(self._audit_dir, self._name, "(continue)", data, None)
+        return _run_output(data, started)
+
     async def clear_session(self) -> bool:
         """Drop this agent's resident session in the sidecar.
 

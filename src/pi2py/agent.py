@@ -251,6 +251,12 @@ class _AgentCore:
         grace period for the aborted run's error response to arrive."""
         return None if self._run_timeout is None else self._run_timeout + _WATCHDOG_GRACE
 
+
+    def _require_resident(self, what: str) -> str:
+        session_id = self._payload.get("sessionId")
+        if not isinstance(session_id, str) or not self._payload.get("persistSession"):
+            raise ValueError(f"{what} requires session_id and persist_session=True")
+        return session_id
     def _with_skill(self, body: str) -> str:
         """Base instructions with a skill body forced after them."""
         base = self._instructions
@@ -364,6 +370,49 @@ class Agent(_AgentCore):
         """
         body = load_skill(skill)
         return self._run(self._with_skill(body), input, stream)
+
+    def steer(self, text: str, *, follow_up: bool = False) -> None:
+        """Inject guidance into a resident session's run in flight.
+
+        Calls :meth:`run` from one thread and ``steer`` from another while it
+        is still going: the text is queued as a user message on the sidecar's
+        agent and is fed into the model on the run's next request — no new
+        run starts, the transcript keeps flowing. ``follow_up=True`` queues
+        the text to be delivered only after the current run completes.
+        Requires ``session_id`` and ``persist_session=True`` — detached runs
+        have no resident agent to steer. If no run is in flight the message
+        simply waits in the queue and is delivered at the next run's start.
+        """
+        session_id = self._require_resident("steer")
+        self._ensure_process().request(
+            "agent.steer",
+            {"sessionId": session_id, "text": text, "followUp": follow_up},
+        )
+
+    def continue_run(self) -> RunOutput:
+        """Continue the resident session's transcript.
+
+        Forwards pi's ``Agent.continue()`` — start the next turn without new
+        input. Queued steering/follow-up messages (see :meth:`steer`) are
+        delivered as that turn's user messages; if the transcript ends in an
+        unanswered user or tool-result message (a run aborted before the
+        model replied), generation restarts from it. Ends in an error when
+        the transcript already holds a completed assistant message and no
+        queue holds anything. Requires ``session_id`` and
+        ``persist_session=True``; audited like any run.
+        """
+        session_id = self._require_resident("continue_run")
+        started = time.monotonic()
+        try:
+            data = self._ensure_process().request(
+                "agent.continue", {"sessionId": session_id}, timeout=self._wait_timeout()
+            )
+        except BaseException as exc:
+            self._write_audit("(continue)", None, exc)
+            raise
+        self._write_audit("(continue)", data, None)
+        return _run_output(data, started)
+
 
     def clear_session(self) -> bool:
         """Drop this agent's resident session in the sidecar.
