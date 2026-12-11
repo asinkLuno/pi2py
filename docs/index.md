@@ -68,7 +68,6 @@ agent.run("我最喜欢什么颜色？")          # 同一 session，记得上�
 agent.clear_session()                    # 主动丢弃该会话（也可换 session_id 开新的）
 ```
 
-
 ## 中途转向 / 续跑
 
 常驻 session 还支持 pi 的两个原生运行时操作（都需要 `session_id` + `persist_session=True`）：
@@ -111,7 +110,7 @@ sidecar 会并发执行互不依赖的 run（不同 session 或无 session），
 - [Sidecar 机制](sidecar.md) — 架构总览、首次安装、Node 发现、JSONL 协议与生命周期
 - [工具调用（MCP）](tools-mcp.md) — 为什么不做反向 RPC、MCP 路线架构、agno 迁移映射
 - [Skills](skills.md) — pi 原生 skill 发现、`<available_skills>` 提示块、`read_skill` 工具、与 pi 的差异
-- [流程编排（pydantic-graph）](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化
+- [流程编排](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化（自带执行器）
 - [框架 API 速查](framework-api.md) — 配置两层合并、JSONL Session、CLI
 
 ## 构建文档

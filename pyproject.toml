@@ -13,11 +13,6 @@ dependencies = [
     "rich>=15.0.0",
 ]
 
-[project.optional-dependencies]
-flow = [
-    "pydantic-graph>=2.80",
-]
-
 [project.scripts]
 pi2py = "pi2py.cli:main"
 

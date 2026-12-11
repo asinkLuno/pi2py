@@ -1,4 +1,4 @@
-"""Tests for the pydantic-graph flow layer (``pi2py.flow``).
+"""Tests for the flow layer (``pi2py.flow``) — own executor, no pydantic-graph.
 
 Most run without Node: a stub process stands in for the sidecar, which is
 enough to check prompt plumbing, process sharing and the runs log. One
@@ -14,12 +14,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import BaseModel
-from pydantic_graph import BaseNode, End
 from rich.console import Console
 
 from pi2py import flow as pi2py_flow
 from pi2py.config import NodeConfig
-from pi2py.flow import Flow, PiDeps, ask
+from pi2py.flow import BaseNode, End, Flow, PiDeps, ask
 from pi2py.transport import PiProcess
 
 if TYPE_CHECKING:
@@ -70,7 +69,7 @@ class Draft(BaseModel):
 class Plan(BaseNode[Draft, PiDeps, str]):
     """Write the plan."""
 
-    async def run(self, ctx) -> Code:
+    def run(self, ctx) -> Code:
         ctx.state.plan = ask(ctx, ctx.state.goal, name="plan").content
         return Code()
 
@@ -78,7 +77,7 @@ class Plan(BaseNode[Draft, PiDeps, str]):
 class Code(BaseNode[Draft, PiDeps, str]):
     """Write the code."""
 
-    async def run(self, ctx) -> Review:
+    def run(self, ctx) -> Review:
         ctx.state.code = ask(ctx, ctx.state.plan, name="code").content
         return Review()
 
@@ -86,7 +85,7 @@ class Code(BaseNode[Draft, PiDeps, str]):
 class Review(BaseNode[Draft, PiDeps, str]):
     """Send it back once, then finish."""
 
-    async def run(self, ctx) -> Code | End[str]:
+    def run(self, ctx) -> Code | End[str]:
         ctx.state.rounds += 1
         return Code() if ctx.state.rounds < 2 else End(ctx.state.code)
 
@@ -173,7 +172,7 @@ def test_ask_shares_one_process_and_forwards_deps_settings() -> None:
 
 def test_ask_overrides_one_setting_without_losing_the_others() -> None:
     class Loud(BaseNode[Draft, PiDeps, str]):
-        async def run(self, ctx) -> End[str]:
+        def run(self, ctx) -> End[str]:
             return End(
                 ask(
                     ctx,
@@ -194,7 +193,7 @@ def test_ask_overrides_one_setting_without_losing_the_others() -> None:
 
 
 class Loud(BaseNode[Draft, PiDeps, str]):
-    async def run(self, ctx) -> End[str]:
+    def run(self, ctx) -> End[str]:
         return End(ask(ctx, "hi", node="Loud").content)
 
 
@@ -218,7 +217,7 @@ def test_node_config_overrides_the_flow_defaults() -> None:
 
 def test_ask_explicit_argument_beats_the_node_config() -> None:
     class Shouty(BaseNode[Draft, PiDeps, str]):
-        async def run(self, ctx) -> End[str]:
+        def run(self, ctx) -> End[str]:
             return End(ask(ctx, "hi", node="Shouty", thinking_level="max").content)
 
     proc = StubProcess()
@@ -249,7 +248,7 @@ def test_ask_prefers_the_call_argument_over_the_deps_value(
     chosen = str(tmp_path / "chosen")
 
     class Loud(BaseNode[Draft, PiDeps, str]):
-        async def run(self, ctx) -> End[str]:
+        def run(self, ctx) -> End[str]:
             ask(ctx, "hi", audit_dir=chosen)
             return End("done")
 
@@ -269,7 +268,7 @@ def test_ask_prefers_the_call_argument_over_the_deps_value(
 
 def test_ask_rejects_deps_that_are_not_pi_deps() -> None:
     class Naive(BaseNode[Draft, None, str]):
-        async def run(self, ctx) -> End[str]:
+        def run(self, ctx) -> End[str]:
             ask(ctx, "hi")  # type: ignore[arg-type]
             return End("unreachable")
 

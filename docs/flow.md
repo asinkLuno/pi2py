@@ -1,26 +1,22 @@
-# 流程编排：pydantic-graph
+# 流程编排
 
-> 决策：编排走 [pydantic-graph](https://ai.pydantic.dev/graph/)，可视化只要**静态**的 Mermaid。不引入 LangSmith 账号、不跑前端服务、不加 `langgraph.json`。
+> 决策：pi2py 是 pi 的 Python 桥，编排自己做——一套注解驱动的图执行器内建在库里，
+> 不再依赖 pydantic-graph。不引入 LangSmith 账号、不跑前端服务、不加 `langgraph.json`。
 
-## 为什么是它
+## 为什么是自己的执行器
 
-- **零运行时**：不进 Pydantic AI 的 agent 循环，只是类型注解驱动的图执行器，`pydantic-graph` 本体 + `logfire-api` 就够，和 pi2py 现有的「薄封装」定位一致。
+- **零新依赖**：注解解析、校验、执行、Mermaid 渲染全在 `pi2py.flow` 一个模块里，节点是普通 Python 类。之前依赖的 pydantic-graph 只用到了 15%（边来自注解、校验、Mermaid），还得跟着它维护假异步的节点签名。
 - **图就是代码**：边不单独声明，而是节点的 `run` 返回注解（`-> Code | End[str]`）。静态分析、IDE 跳转、重构都不失真——这正是手写 YAML/JSON 流程图做不到的。
-- **静态可视化够用**：`graph.render()` 直接吐 Mermaid `stateDiagram-v2`，塞进 Markdown 就能在 GitHub / mkdocs material / 任意 Mermaid 查看器里看。要运行时调试界面（时间轴、状态回放）那是 Burr / LangGraph Studio 的活，本方案不承诺。
-- **安装是可选的**：`pydantic-graph` 放在 `pi2py[flow]` extra 里，不写 flow 的用法完全不下载它。
-
-```bash
-uv add "pi2py[flow]"
-```
+- **同步即诚实**：`ask()` 本来就是同步桥调用，节点 `def run(self, ctx)` 也是同步的——没有 `async def` 里跑阻塞代码的假异步。
+- **静态可视化够用**：`flow.render()` 直接吐 Mermaid `stateDiagram-v2`，塞进 Markdown 就能在 GitHub / mkdocs material / 任意 Mermaid 查看器里看。要运行时调试界面（时间轴、状态回放）那是 Burr / LangGraph Studio 的活，本方案不承诺。
 
 ## 一个节点 = 一次 `Agent.run`
 
-节点用 pydantic-graph 自己的 `BaseNode` 写，pi 调用用 `ask()`：
+节点继承 `pi2py.flow` 自己的 `BaseNode`，pi 调用用 `ask()`：
 
 ```python
-from pi2py.flow import Flow, PiDeps, ask
+from pi2py.flow import BaseNode, End, Flow, PiDeps, ask
 from pydantic import BaseModel
-from pydantic_graph import BaseNode, End
 
 
 class Draft(BaseModel):
@@ -31,7 +27,7 @@ class Draft(BaseModel):
 class Plan(BaseNode[Draft, PiDeps, str]):
     """architect：拆任务、出方案"""
 
-    async def run(self, ctx) -> "Code":
+    def run(self, ctx) -> "Code":
         ctx.state.plan = ask(
             ctx,
             f"任务：{ctx.state.task}，给出 3 步内的方案",
@@ -52,7 +48,7 @@ code = flow.run(
 
 `ask(ctx, prompt, ...)` 的参数全部可选，缺省回落到 `PiDeps`：`instructions`、`skills`（原生 skill 发现，见 framework 文档）、`include_default_skills`（同时扫描 `~/.pi/agent/skills` 等标准位置）、`name`（审计日志里的名字，建议每节点给一个）、`model`/`provider`（单个节点换模型）、`thinking_level`、`mcp_servers`、`audit_dir`。返回的是 `Agent.run()` 的 `RunOutput`——`content`、`usage`、`messages` 都在，怎么折进 `ctx.state` 由节点决定。
 
-`Flow` 只做三件 pydantic-graph 不管的事：
+`Flow` 的接口：
 
 | 方法 | 作用 |
 | --- | --- |
@@ -64,7 +60,7 @@ code = flow.run(
 
 一个 `PiProcess` 是一条 JSONL 通道，`Flow.run` 只建一个：`deps.process` 为空时它自己 spawn、结束后关闭；传了就尊重调用方（谁传谁负责关）。每个节点新建 `Agent` 很便宜（sidecar 里每次 run 本来就是新建 agent），**别每个节点 `PiProcess()`**——那是每次几十到几百毫秒的 Node 冷启动。
 
-代价是同一时刻只有一个请求在飞：pydantic-graph 的顺序节点天然没问题，将来做 fan-out/`Join` 并行时，节点里的模型调用会排成队。要真并行就得给每个并行分支一条 `PiProcess`，届时再在 `ask()` 上加。
+代价是同一时刻只有一个请求在飞：顺序节点天然没问题，将来做 fan-out 并行时，节点里的模型调用会排成队。要真并行就得给每个并行分支一条 `PiProcess`，届时再在 `ask()` 上加。
 
 ## 运行时的样子
 
@@ -74,7 +70,7 @@ code = flow.run(
 ▸ Review 8.7s
 ```
 
-`▸ 名字` 带 spinner 一直转到该节点结束，名字后面是耗时；`verbose=False` 静音。这行日志来自 `Flow.run` 自己按 task 步进（`graph.iter()` + `run.next()`），不是 pydantic-graph 的埋点——一个 flow 大半时间在等模型，不打印就跟卡死一样。
+`▸ 名字` 带 spinner 一直转到该节点结束，名字后面是耗时；`verbose=False` 静音。这行日志来自 `Flow.run` 自己逐节点步进——一个 flow 大半时间在等模型，不打印就跟卡死一样。
 
 ## 两层参数配置与 Session 记录
 
@@ -123,6 +119,5 @@ pi2py inspect <file> --json          # 原始 JSONL 输出
 
 - **循环要自己设上限**：`Review` 打回 `Code` 的边是合法图，没有「不收敛就报错」这回事。示例里用 `MAX_ROUNDS` 兜底。
 - **状态没有持久化**：`state` 就是内存里走完全程的那个 pydantic 模型，进程没了就没了。要断点续跑得自己存 `state` 再重放，或换 Burr/LangGraph。静态可视化 + 内存态是刻意的最小方案。
-- **返回注解必须写全**：忘了 `run` 的返回注解 pydantic-graph 会在 `build()` 时抛 `GraphSetupError`；节点只在注解里出现也够（`add_reachable` 会顺着找），但 `add()` 里列全更好读，漏写会被 `GraphValidationError` 抓到「不可达节点」。
+- **返回注解必须写全**：忘了 `run` 的返回注解会在 `build()` 时抛 `ValueError`；注解成员必须全是 `BaseNode` 子类或 `End`。注册了却从入口不可达的节点同样在 `build()` 时报错（`entry=` 跳过前序时豁免——那是故意的）。
 - **`from __future__ import annotations`**：示例开头有它，前向引用（`-> Code`，`Code` 写在后面）才不用加引号。没有它就把注解写成字符串 `-> "Code"`。
-- **异步边界**：节点是 `async def`，但 `ask()` 是同步阻塞调用——在 pydantic-graph 的顺序执行里这没问题，别在节点里自己 `asyncio.gather` 多个 `ask`，它们会串行。
