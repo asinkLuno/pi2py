@@ -11,7 +11,7 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 | 组件 | 位置 | 职责 |
 |---|---|---|
 | sidecar 脚本 | `src/pi2py/node/sidecar.mjs`（随 wheel 分发） | Node 侧宿主：JSONL 帧解析、命令分发（按并发链）、装配 pi 的 `Agent`、转发流式 AgentEvent |
-| 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.3.0` / `pi-ai@1.3.0` 的依赖树 |
+| 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.9.1` / `pi-ai@1.9.1` 的依赖树 |
 | Node 发现 | `pi2py/_node.py` | 找到 ≥ 22.19.0 的 Node 运行时 |
 | 首次安装 | `pi2py/_install.py` | 拷贝 sidecar 到用户缓存并 `npm ci` |
 | 传输层（线程） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端（事件按请求 id 路由） |

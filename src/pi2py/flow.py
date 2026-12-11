@@ -95,6 +95,7 @@ def ask(
     *,
     instructions: str | Sequence[str] | None = None,
     skills: Sequence[str | Path] | None = None,
+    include_default_skills: bool = False,
     name: str | None = None,
     node: str | None = None,
     model: str | None = None,
@@ -110,10 +111,12 @@ def ask(
     worth passing (it defaults to ``"run"``).
 
     ``node`` names the flow node this call belongs to (defaults to ``name``);
-    ``node`` names the flow node this call belongs to (defaults to ``name``);
     it selects the per-node config for this step and is what the session
     log's ``node`` field records. Explicit ``model``/``provider``/
     ``thinking_level`` arguments win over both config layers.
+    ``skills`` / ``include_default_skills`` pass through to the Agent's
+    native skill mechanism (metadata in the prompt, bodies loaded on demand
+    — see :class:`pi2py.agent.Agent`).
     When ``ctx.deps.session_dir`` is set the call is recorded as one ``step``
     line — effective config, timing, usage, transition — and ``on_step``
     fires with the record.
@@ -141,6 +144,7 @@ def ask(
             provider=cfg_provider,
             instructions=instructions,
             skills=skills,
+            include_default_skills=include_default_skills,
             mcp_servers=mcp_servers if mcp_servers is not None else deps.mcp_servers,
             thinking_level=cfg_thinking,
             name=name,
@@ -307,7 +311,6 @@ class Flow[StateT, OutT]:
                 flow_name=self._name or "flow",
                 model=deps.model,
                 default_thinking_level=deps.thinking_level or "default",
-
             )
             token = _current_recorder.set(recorder)
         run_console = console or Console(quiet=not verbose)

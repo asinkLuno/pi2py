@@ -50,7 +50,7 @@ code = flow.run(
 )
 ```
 
-`ask(ctx, prompt, ...)` 的参数全部可选，缺省回落到 `PiDeps`：`instructions`、`skills`（强制注入某个 SKILL.md）、`name`（审计日志里的名字，建议每节点给一个）、`model`/`provider`（单个节点换模型）、`thinking_level`、`mcp_servers`、`audit_dir`。返回的是 `Agent.run()` 的 `RunOutput`——`content`、`usage`、`messages` 都在，怎么折进 `ctx.state` 由节点决定。
+`ask(ctx, prompt, ...)` 的参数全部可选，缺省回落到 `PiDeps`：`instructions`、`skills`（原生 skill 发现，见 framework 文档）、`include_default_skills`（同时扫描 `~/.pi/agent/skills` 等标准位置）、`name`（审计日志里的名字，建议每节点给一个）、`model`/`provider`（单个节点换模型）、`thinking_level`、`mcp_servers`、`audit_dir`。返回的是 `Agent.run()` 的 `RunOutput`——`content`、`usage`、`messages` 都在，怎么折进 `ctx.state` 由节点决定。
 
 `Flow` 只做三件 pydantic-graph 不管的事：
 

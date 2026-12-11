@@ -24,6 +24,7 @@ from rich.console import Console
 
 from pi2py.config import THINKING_LEVELS, ThinkingLevel
 from pi2py.render import RunPrinter
+from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.transport import PiProcess, Record
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -33,47 +34,10 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WATCHDOG_GRACE = 10.0
 
 
-def _split_frontmatter(text: str) -> tuple[str, str]:
-    """Split leading YAML frontmatter into ``(block, body)``.
-
-    First closing fence only: ``---`` rules in the body come after it and
-    stay in the body.
-    """
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end != -1:
-            return text[4:end], text[end + 4 :].lstrip("\n")
-    return "", text
-
-
-def load_skill(path: str | Path) -> str:
-    """Read a skill's instructions for forced injection into the prompt.
-
-    ``path`` is a SKILL.md file, a directory containing one, or any markdown
-    file. YAML frontmatter is stripped — it carries routing metadata
-    (name/description), not instructions.
-    """
-    file = Path(path)
-    if file.is_dir():
-        file = file / "SKILL.md"
-    _, body = _split_frontmatter(file.read_text(encoding="utf-8"))
-    return body
-
-
-def _build_instructions(
-    instructions: str | Sequence[str] | None,
-    skills: Sequence[str | Path] | None,
-) -> str | None:
+def _build_instructions(instructions: str | Sequence[str] | None) -> str | None:
     if isinstance(instructions, str):
-        base: str | None = instructions
-    else:
-        base = "\n".join(instructions) if instructions is not None else None
-    if not skills:
-        return base
-    # Forced injection: skill bodies go straight into the system
-    # prompt, appended after the base instructions.
-    skill_text = "\n\n".join(load_skill(s) for s in skills)
-    return f"{base}\n\n{skill_text}" if base else skill_text
+        return instructions
+    return "\n".join(instructions) if instructions is not None else None
 
 
 def _sanitize_audit_name(name: str) -> str:
@@ -238,6 +202,7 @@ class _AgentCore:
         provider: Mapping[str, object],
         instructions: str | Sequence[str] | None,
         skills: Sequence[str | Path] | None,
+        include_default_skills: bool = False,
         mcp_servers: Sequence[McpServer] | None,
         thinking_level: ThinkingLevel | None,
         session_id: str | None,
@@ -256,7 +221,11 @@ class _AgentCore:
             raise ValueError("persist_session=True needs a session_id")
         if run_timeout is not None and run_timeout <= 0:
             raise ValueError("run_timeout must be positive when given")
-        self._instructions = _build_instructions(instructions, skills)
+        skill_paths: list[str | Path] = list(skills) if skills else []
+        if include_default_skills:
+            skill_paths.extend(default_skill_dirs())
+        self._skills: list[Skill] = load_skills(skill_paths) if skill_paths else []
+        self._instructions = _build_instructions(instructions)
         self._payload = {
             "model": model,
             "provider": dict(provider),
@@ -271,6 +240,8 @@ class _AgentCore:
         if mcp_servers:
             self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
         self._run_timeout = run_timeout
+        if self._skills:
+            self._payload["skills"] = [s.payload() for s in self._skills]
         self._owns_process = owns_process
         self._name = name or "run"
         self._audit_dir = Path(audit_dir) if audit_dir is not None else None
@@ -310,6 +281,14 @@ class Agent(_AgentCore):
     ``run``/``run_skill`` writes one summary JSONL entry — input, output,
     aggregated usage, or the error — to
     ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
+    ``skills`` turns on pi's native skill mechanism: each path is scanned
+    (``SKILL.md`` roots and loose ``.md`` children — see :mod:`pi2py.skills`),
+    every skill's name/description/location is listed in the system prompt,
+    and the model loads a matching skill's body on demand through the
+    sidecar's ``read_skill`` tool. ``include_default_skills=True`` adds the
+    standard pi locations (``~/.pi/agent/skills``, ``~/.agents/skills`` and
+    their project-level twins in the cwd). :meth:`run_skill` stays the
+    explicit force-injection path for one run.
     """
 
     def __init__(
@@ -319,6 +298,7 @@ class Agent(_AgentCore):
         provider: Mapping[str, object],
         instructions: str | Sequence[str] | None = None,
         skills: Sequence[str | Path] | None = None,
+        include_default_skills: bool = False,
         mcp_servers: Sequence[McpServer] | None = None,
         thinking_level: ThinkingLevel | None = None,
         session_id: str | None = None,
@@ -334,6 +314,7 @@ class Agent(_AgentCore):
             provider=provider,
             instructions=instructions,
             skills=skills,
+            include_default_skills=include_default_skills,
             mcp_servers=mcp_servers,
             thinking_level=thinking_level,
             session_id=session_id,

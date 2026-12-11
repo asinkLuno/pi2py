@@ -81,10 +81,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         deps = PiDeps(
             model=getattr(flow, "model", ""),
             provider=provider,
-
             session_dir=args.session_dir or (cfg.session_dir if cfg else None),
             node_configs=cfg.nodes if cfg else None,
-
         )
     from pi2py.flow import Flow
 

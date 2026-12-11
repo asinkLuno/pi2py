@@ -16,12 +16,12 @@ from pi2py.agent import (
     RunEvent,
     RunOutput,
     ThinkingLevel,
-    load_skill,
 )
 from pi2py.async_agent import AsyncAgent
 from pi2py.async_transport import AsyncPiProcess
 from pi2py.config import Pi2pyConfig
 from pi2py.render import RunPrinter
+from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.transport import (
     PiProcess,
     PiProcessError,
@@ -47,9 +47,12 @@ __all__ = [
     "SidecarCommandError",
     "SidecarInstallError",
     "SidecarTimeout",
+    "Skill",
     "ThinkingLevel",
+    "default_skill_dirs",
     "ensure_sidecar",
     "find_node",
     "load_skill",
+    "load_skills",
     "sidecar_cache_dir",
 ]

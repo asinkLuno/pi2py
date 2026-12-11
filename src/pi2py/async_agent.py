@@ -27,11 +27,11 @@ from pi2py.agent import (
     ThinkingLevel,
     _AgentCore,
     _run_output,
-    load_skill,
     write_audit,
 )
 from pi2py.async_transport import AsyncPiProcess
 from pi2py.render import RunPrinter
+from pi2py.skills import load_skill
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
@@ -56,6 +56,7 @@ class AsyncAgent(_AgentCore):
         provider: Mapping[str, object],
         instructions: str | Sequence[str] | None = None,
         skills: Sequence[str | Path] | None = None,
+        include_default_skills: bool = False,
         mcp_servers: Sequence[McpServer] | None = None,
         thinking_level: ThinkingLevel | None = None,
         session_id: str | None = None,
@@ -71,6 +72,7 @@ class AsyncAgent(_AgentCore):
             provider=provider,
             instructions=instructions,
             skills=skills,
+            include_default_skills=include_default_skills,
             mcp_servers=mcp_servers,
             thinking_level=thinking_level,
             session_id=session_id,

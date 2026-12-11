@@ -29,7 +29,7 @@ Python 业务进程                        sidecar（Node）
 
 ## 已知事实（2026-10 调研）
 
-- pi-agent-core 1.3.0 **不带 MCP client**——pi 的 MCP 支持长在 pi-coding-agent 包里（整套 coding agent，不引入）。sidecar 侧已选官方 `@modelcontextprotocol/sdk@^1`（v1 的 import 路径是 `…/sdk/client`、`…/sdk/client/stdio.js`、`…/sdk/client/streamableHttp.js`），外加 `typebox` 显式直接依赖（`Type.Unsafe` 包裸 JSON Schema）。
+- pi-agent-core 1.9.1 **不带 MCP client**——pi 的 MCP 支持长在 pi-coding-agent 包里（整套 coding agent，不引入）。sidecar 侧已选官方 `@modelcontextprotocol/sdk@^1`（v1 的 import 路径是 `…/sdk/client`、`…/sdk/client/stdio.js`、`…/sdk/client/streamableHttp.js`），外加 `typebox` 显式直接依赖（`Type.Unsafe` 包裸 JSON Schema）。
 - 改 sidecar 依赖会变 package-lock → lockhash 变 → 缓存目录重装。现有 `_install.py` 机制自动处理，无额外工作。
 
 ## 用户侧写法

@@ -1,18 +1,20 @@
 site_name: pi2py
 site_description: 从 Python 调用 pi 的 agent 核心
 theme:
-  name: material
-  language: zh
+name: material
+language: zh
 nav:
-  - 首页: index.md
-  - Sidecar 机制: sidecar.md
-  - 工具调用（MCP）: tools-mcp.md
-  - 流程编排（pydantic-graph）: flow.md
-  - 框架 API 速查: framework-api.md
-markdown_extensions:
-  - admonition
-  - pymdownx.superfences:
-      custom_fences:
-        - name: mermaid
-          class: mermaid
-          format: !!python/name:pymdownx.superfences.fence_code_format
+
+- 首页: index.md
+- Sidecar 机制: sidecar.md
+- 工具调用（MCP）: tools-mcp.md
+- Skills: skills.md
+- 流程编排（pydantic-graph）: flow.md
+- 框架 API 速查: framework-api.md
+  markdown_extensions:
+- admonition
+- pymdownx.superfences:
+  custom_fences:
+  \- name: mermaid
+  class: mermaid
+  format: !!python/name:pymdownx.superfences.fence_code_format

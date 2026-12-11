@@ -14,6 +14,9 @@
 //   * agent.run accepts `persistSession` (keep the agent resident per
 //     sessionId for multi-turn runs; `session.clear` drops it), and
 //     `timeoutSeconds` (watchdog that aborts a hung run).
+//   * agent.run accepts `skills[]` (pre-discovered skill metadata): the
+//     sidecar appends pi's available_skills block to the system prompt and
+//     exposes a read_skill tool serving the skill files.
 
 import { randomUUID } from "node:crypto";
 
@@ -212,6 +215,76 @@ async function closeAllMcp() {
   );
 }
 
+// --- skills ---------------------------------------------------------------
+
+// `skills[]` entries arrive pre-discovered from Python (pi2py.skills):
+// {name, description, filePath, baseDir, disableModelInvocation?}. The
+// prompt block below mirrors pi's own skill prompt — the agent sees
+// name/description/location and loads the matching SKILL.md on demand via
+// the read_skill tool. disableModelInvocation entries are excluded here;
+// Python's run_skill injects those explicitly.
+function escapeXml(s) {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function skillsPrompt(skills) {
+  const entries = (skills ?? []).filter((s) => !s.disableModelInvocation);
+  if (entries.length === 0) return null;
+  const blocks = entries.map(
+    (s) => `  <skill>
+    <name>${escapeXml(s.name ?? "")}</name>
+    <description>${escapeXml(s.description ?? "")}</description>
+    <location>${escapeXml(s.filePath ?? "")}</location>
+  </skill>`,
+  );
+  return [
+    "The following skills provide specialized instructions for specific tasks.",
+    "Use the read_skill tool to load a skill's file when the task matches its description.",
+    "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+    "",
+    "<available_skills>",
+    ...blocks,
+    "</available_skills>",
+  ].join("\n");
+}
+
+// Built-in AgentTool serving the discovered skills' files. Reads are
+// allowed on a registered skill file or anywhere under a registered
+// baseDir (multi-file skills); relative paths resolve against the baseDirs;
+// anything else throws rather than leaking arbitrary files to the model.
+async function skillReadTool(skills) {
+  const { Type } = await import("typebox");
+  const { isAbsolute, join, resolve, sep } = await import("node:path");
+  const files = new Set(skills.map((s) => resolve(s.filePath)));
+  const baseDirs = skills.map((s) => resolve(s.baseDir));
+  const allowed = (p) =>
+    files.has(p) || baseDirs.some((d) => p === d || p.startsWith(d + sep));
+  return {
+    name: "read_skill",
+    description: "Read a skill's SKILL.md file. The path comes from a skill's <location>.",
+    parameters: Type.Object({
+      path: Type.String({ description: "Path to the skill's SKILL.md file" }),
+    }),
+    async execute(_toolCallId, { path }) {
+      const candidates = isAbsolute(path)
+        ? [resolve(path)]
+        : baseDirs.map((d) => resolve(join(d, path)));
+      const target = candidates.find(allowed);
+      if (!target) {
+        throw new Error(`read_skill: path is outside the registered skills: ${path}`);
+      }
+      const { readFile } = await import("node:fs/promises");
+      const text = await readFile(target, "utf8");
+      return { content: [{ type: "text", text }] };
+    },
+  };
+}
+
 // --- resident sessions ----------------------------------------------------
 // `agent.run` with `persistSession: true` + `sessionId` keeps the built
 // agent alive after the run, so later runs on the same sessionId continue
@@ -286,6 +359,9 @@ const commands = {
   // toolPrefix for streamable HTTP) are connected and their tools exposed
   // to the agent. `persistSession: true` + `sessionId` keeps the agent
   // resident for multi-turn runs; `session.clear` drops it.
+  // `skills[]` entries ({name, description, filePath, baseDir} from
+  // Python-side discovery) add pi's available_skills prompt block plus a
+  // read_skill tool serving the skill files on demand.
   // `timeoutSeconds` arms a watchdog that aborts a hung run.
   // With `stream: true`, pi AgentEvents are forwarded as event records
   // (tagged with this request's id) before the response.
@@ -333,10 +409,18 @@ const commands = {
     // MCP servers connect (once per process, cached) before any model call,
     // so a dead server fails the command without touching the provider.
     const tools = await mcpTools(msg.mcpServers);
+    if (Array.isArray(msg.skills) && msg.skills.length > 0) {
+      tools.push(await skillReadTool(msg.skills));
+    }
 
     if (msg.thinkingLevel !== undefined && !THINKING_LEVELS.has(msg.thinkingLevel)) {
       throw new Error(`invalid thinkingLevel: ${msg.thinkingLevel}`);
     }
+
+    // Skills ship as metadata; the bodies stay on disk and load on demand
+    // through read_skill. The block below is appended to the system prompt.
+    const skillsBlock = skillsPrompt(msg.skills);
+    const systemPrompt = [msg.instructions, skillsBlock].filter(Boolean).join("\n\n") || null;
 
     // Providers that route by conversation (opencode-go) need the session id
     // in a header; pi's own catalog wraps them the same way.
@@ -354,7 +438,7 @@ const commands = {
           model,
           // A replayed transcript carries its own system message;
           // instructions only seed a fresh session.
-          ...(msg.instructions && !replayMessages ? { systemPrompt: msg.instructions } : {}),
+          ...(systemPrompt && !replayMessages ? { systemPrompt } : {}),
           ...(replayMessages ? { messages: replayMessages } : {}),
           ...(tools.length > 0 ? { tools } : {}),
           ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),

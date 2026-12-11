@@ -81,7 +81,6 @@ class JsonlSessionRecorder:
         task: str = "",
         model: str = "",
         default_thinking_level: str = "default",
-
         clock: Any = datetime.now,
     ) -> None:
         session_dir = Path(session_dir)
@@ -99,7 +98,6 @@ class JsonlSessionRecorder:
             "task": task,
             "model": model,
             "defaultThinkingLevel": default_thinking_level,
-
             "startedAt": started_at,
         }
         self._seq = 0

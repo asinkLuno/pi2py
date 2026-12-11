@@ -192,6 +192,7 @@ def test_ask_overrides_one_setting_without_losing_the_others() -> None:
     assert request["thinkingLevel"] == "high"
     assert request["model"] == "m1"
 
+
 class Loud(BaseNode[Draft, PiDeps, str]):
     async def run(self, ctx) -> End[str]:
         return End(ask(ctx, "hi", node="Loud").content)
@@ -204,9 +205,7 @@ def test_node_config_overrides_the_flow_defaults() -> None:
         model="m1",
         provider={"id": "p"},
         process=cast("Any", proc),
-        node_configs={
-            "Loud": NodeConfig(model="m2", provider={"id": "q"}, thinking_level="high")
-        },
+        node_configs={"Loud": NodeConfig(model="m2", provider={"id": "q"}, thinking_level="high")},
     )
 
     flow.run(Draft(goal="g"), deps=loud_deps, verbose=False)
