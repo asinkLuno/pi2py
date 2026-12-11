@@ -2,15 +2,13 @@
 
 从 Python 同步调用 pi 的 agent 运行时（[@earendil-works/pi-agent-core](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）：Python 侧发起请求，由打包在 wheel 里的 Node sidecar 进程代理到 pi 核心，JSONL 协议通信。另有 asyncio 传输（`pi2py.async_transport`）与异步门面（`pi2py.async_agent`）。
 
-- `Agent`：agno 风格的面门，支持任意 `models.json` provider、流式事件、rich 渲染、审计日志
-- `Flow`：自带的多节点流程编排（节点=Python 类，边=`run` 返回注解）
-- `pi2py` CLI：`run` 跑流程、`sessions` 列记录、`inspect` 查会话
+- `Agent`：agno 风格的门面，支持任意 `models.json` provider、流式事件、rich 渲染、审计日志
 
 ## 三条命令
 
 ```bash
 uv sync                 # 安装（按 uv.lock 重建 .venv，含 dev 组）
-uv run pi2py --help     # 运行（CLI；库用法见 docs/framework-api.md）
+uv run python -c "..."  # 库用法见 docs/
 uv run pytest -q        # 测试
 ```
 

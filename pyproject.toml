@@ -13,9 +13,6 @@ dependencies = [
     "rich>=15.0.0",
 ]
 
-[project.scripts]
-pi2py = "pi2py.cli:main"
-
 [build-system]
 requires = ["uv_build>=0.10.6,<0.11.0"]
 build-backend = "uv_build"

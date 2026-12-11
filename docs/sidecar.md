@@ -213,4 +213,4 @@ sidecar 重放旧 messages 到新 agent，instruction 不重复注入。
 
 ## 演进方向
 
-当前已完成 M1（传输层，含 asyncio 版 `AsyncPiProcess`）、M2（`run` / 流式 `RunEvent` / `print_response` rich 渲染 / 常驻会话 / `run_timeout` 看门狗）、M3（工具经 MCP 接入，含 `tool_prefix` 消歧，见 [工具调用（MCP）](tools-mcp.md)）与流程编排层（`Flow` / JSONL session，见 [框架 API 速查](framework-api.md)）。后续 M4 关注 steer、多厂商 provider API 分派与结构化输出等能力。
+当前已完成 M1（传输层，含 asyncio 版 `AsyncPiProcess`）、M2（`run` / 流式 `RunEvent` / `print_response` rich 渲染 / 常驻会话 / `run_timeout` 看门狗 / steer 与 continue）、M3（工具经 MCP 接入，含 `tool_prefix` 消歧，见 [工具调用（MCP）](tools-mcp.md)）。流程编排层已按「纯桥」定位移除。后续 M4 关注多厂商 provider API 分派与结构化输出等能力。

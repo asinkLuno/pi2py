@@ -55,17 +55,17 @@ from pi2py import Agent, McpServer
 agent = Agent(
     model="dots3-note-prev",
     provider=PROVIDER,
-    session_id="conv-123",       # 常驻会话：sidecar 保留 agent 与 transcript，
-    persist_session=True,        #   后续 run 续同一上下文（LRU 上限 16 个会话）
-    run_timeout=120.0,           # 看门狗：单次 run 超过 120s 自动 abort 报错，
-                                 #   不再需要外部 kill
+    session_id="conv-123",  # 常驻会话：sidecar 保留 agent 与 transcript，
+    persist_session=True,  #   后续 run 续同一上下文（LRU 上限 16 个会话）
+    run_timeout=120.0,  # 看门狗：单次 run 超过 120s 自动 abort 报错，
+    #   不再需要外部 kill
     mcp_servers=[
         McpServer(command="git-mcp", tool_prefix="git"),  # 工具名加前缀（git_status），
-    ],                                                     #   消除跨 server 重名冲突
+    ],  #   消除跨 server 重名冲突
 )
-result = agent.run("记住：我喜欢蓝色")   # result.new_messages 只有本轮新增
-agent.run("我最喜欢什么颜色？")          # 同一 session，记得上一轮
-agent.clear_session()                    # 主动丢弃该会话（也可换 session_id 开新的）
+result = agent.run("记住：我喜欢蓝色")  # result.new_messages 只有本轮新增
+agent.run("我最喜欢什么颜色？")  # 同一 session，记得上一轮
+agent.clear_session()  # 主动丢弃该会话（也可换 session_id 开新的）
 ```
 
 ## 中途转向 / 续跑
@@ -79,7 +79,7 @@ import threading
 # 文本在下一次模型请求时作为 user 消息生效
 thread = threading.Thread(target=lambda: agent.run("长任务"))
 thread.start()
-agent.steer("顺便注意性能")            # follow_up=True 则等本轮结束后才投递
+agent.steer("顺便注意性能")  # follow_up=True 则等本轮结束后才投递
 thread.join()
 
 # continue_run：不开新话题，让会话继续——投递排队的 follow-up/steering，
@@ -110,8 +110,6 @@ sidecar 会并发执行互不依赖的 run（不同 session 或无 session），
 - [Sidecar 机制](sidecar.md) — 架构总览、首次安装、Node 发现、JSONL 协议与生命周期
 - [工具调用（MCP）](tools-mcp.md) — 为什么不做反向 RPC、MCP 路线架构、agno 迁移映射
 - [Skills](skills.md) — pi 原生 skill 发现、`<available_skills>` 提示块、`read_skill` 工具、与 pi 的差异
-- [流程编排](flow.md) — 节点=一次 pi 调用、边=返回注解、Mermaid 静态可视化（自带执行器）
-- [框架 API 速查](framework-api.md) — 配置两层合并、JSONL Session、CLI
 
 ## 构建文档
 

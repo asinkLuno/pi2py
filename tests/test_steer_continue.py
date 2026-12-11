@@ -62,15 +62,17 @@ class _RecordingProcess:
 
 
 def test_steer_requires_resident_session() -> None:
-    with Agent(model="m", provider={"id": "p"}) as agent, pytest.raises(
-        ValueError, match="persist_session"
+    with (
+        Agent(model="m", provider={"id": "p"}) as agent,
+        pytest.raises(ValueError, match="persist_session"),
     ):
         agent.steer("more detail")
 
 
 def test_continue_requires_resident_session() -> None:
-    with Agent(model="m", provider={"id": "p"}, session_id="s1") as agent, pytest.raises(
-        ValueError, match="persist_session"
+    with (
+        Agent(model="m", provider={"id": "p"}, session_id="s1") as agent,
+        pytest.raises(ValueError, match="persist_session"),
     ):
         agent.continue_run()
 
@@ -132,9 +134,10 @@ class _ScriptedOpenAI:
                 if count == 1:
                     fake.release.wait(timeout=10)
                 chunks = fake._turn(body, count)
-                payload = b"".join(
-                    f"data: {json.dumps(c)}\n\n".encode() for c in chunks
-                ) + b"data: [DONE]\n\n"
+                payload = (
+                    b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in chunks)
+                    + b"data: [DONE]\n\n"
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(payload)))
@@ -186,7 +189,11 @@ def test_steer_injects_into_running_session() -> None:
             return [
                 {
                     "choices": [
-                        {"index": 0, "delta": {"role": "assistant", "content": "first"}, "finish_reason": None}
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "first"},
+                            "finish_reason": None,
+                        }
                     ]
                 },
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -194,7 +201,11 @@ def test_steer_injects_into_running_session() -> None:
         return [
             {
                 "choices": [
-                    {"index": 0, "delta": {"role": "assistant", "content": "second"}, "finish_reason": None}
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "second"},
+                        "finish_reason": None,
+                    }
                 ]
             },
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -239,7 +250,11 @@ def test_continue_delivers_queued_follow_up() -> None:
             return [
                 {
                     "choices": [
-                        {"index": 0, "delta": {"role": "assistant", "content": "first"}, "finish_reason": None}
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "first"},
+                            "finish_reason": None,
+                        }
                     ]
                 },
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -247,7 +262,11 @@ def test_continue_delivers_queued_follow_up() -> None:
         return [
             {
                 "choices": [
-                    {"index": 0, "delta": {"role": "assistant", "content": "second turn"}, "finish_reason": None}
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "second turn"},
+                        "finish_reason": None,
+                    }
                 ]
             },
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},

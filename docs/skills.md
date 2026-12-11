@@ -1,6 +1,6 @@
 # Skills（原生机制）
 
-pi 的 skills 是"按需加载的专门指令"：启动时只把每个 skill 的 name/description/location 列进系统提示，模型在任务匹配某条 description 时自己用工具把 SKILL.md 读进来。pi2py 移植了这套机制（`Agent(skills=...)` / `AsyncAgent` / flow 的 `ask(...)`），不再把 SKILL.md 正文硬塞进提示词。
+pi 的 skills 是"按需加载的专门指令"：启动时只把每个 skill 的 name/description/location 列进系统提示，模型在任务匹配某条 description 时自己用工具把 SKILL.md 读进来。pi2py 移植了这套机制（`Agent(skills=...)` / `AsyncAgent`），不再把 SKILL.md 正文硬塞进提示词。
 
 ## 用户侧写法
 
@@ -10,10 +10,10 @@ from pi2py import Agent
 agent = Agent(
     model=...,
     provider=...,
-    skills=["/path/to/skills-dir"],          # 目录或单个 .md 都行
+    skills=["/path/to/skills-dir"],  # 目录或单个 .md 都行
     # include_default_skills=True,           # 额外扫描标准位置
 )
-agent.run("帮我检查这个 .weft 文件")          # 模型自己 read_skill 加载
+agent.run("帮我检查这个 .weft 文件")  # 模型自己 read_skill 加载
 ```
 
 扫描规则（与 pi 一致）：

@@ -332,6 +332,7 @@ def test_async_agent_steer_and_continue_payloads() -> None:
         await agent.steer("focus on performance")
         await agent.steer("queue this", follow_up=True)
         return await agent.continue_run()
+
     out = asyncio.run(main())
     assert [(c, p) for c, p, _ in proc.calls] == [
         ("agent.steer", {"sessionId": "s1", "text": "focus on performance", "followUp": False}),

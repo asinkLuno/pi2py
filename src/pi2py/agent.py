@@ -115,8 +115,6 @@ class RunOutput:
     """Only this run's messages — per-run usage even on a persistent session."""
     elapsed_ms: int = 0
     """Wall-clock duration of the whole run, in milliseconds."""
-    session_path: Path | None = None
-    """Session ``.jsonl`` this run's step was recorded to, when recording is on."""
 
 
 @dataclass
@@ -251,12 +249,12 @@ class _AgentCore:
         grace period for the aborted run's error response to arrive."""
         return None if self._run_timeout is None else self._run_timeout + _WATCHDOG_GRACE
 
-
     def _require_resident(self, what: str) -> str:
         session_id = self._payload.get("sessionId")
         if not isinstance(session_id, str) or not self._payload.get("persistSession"):
             raise ValueError(f"{what} requires session_id and persist_session=True")
         return session_id
+
     def _with_skill(self, body: str) -> str:
         """Base instructions with a skill body forced after them."""
         base = self._instructions
@@ -412,7 +410,6 @@ class Agent(_AgentCore):
             raise
         self._write_audit("(continue)", data, None)
         return _run_output(data, started)
-
 
     def clear_session(self) -> bool:
         """Drop this agent's resident session in the sidecar.
