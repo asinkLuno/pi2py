@@ -76,6 +76,9 @@ class McpServer:
     ``tool_prefix`` namespaces this server's tools (``db_add`` for a server
     exposing ``add``), so identically-named tools from different servers do
     not shadow each other.
+
+    ``tool_timeout`` is this server's limit on a single tool call, in
+    seconds; ``None`` keeps the MCP SDK's own 60 s.
     """
 
     command: str | None = None
@@ -83,24 +86,34 @@ class McpServer:
     env: Mapping[str, str] | None = None
     url: str | None = None
     tool_prefix: str | None = None
+    tool_timeout: float | None = None
 
     def __post_init__(self) -> None:
         if (self.url is None) == (self.command is None):
             raise ValueError("McpServer needs exactly one of command (stdio) or url (http)")
         if self.tool_prefix is not None and not self.tool_prefix:
             raise ValueError("tool_prefix must be non-empty when given")
+        if self.tool_timeout is not None and self.tool_timeout <= 0:
+            raise ValueError("tool_timeout must be positive when given")
 
     def payload(self) -> dict[str, object]:
         if self.url is not None:
             return {
                 "url": self.url,
-                **({"toolPrefix": self.tool_prefix} if self.tool_prefix else {}),
+                **self.options(),
             }
         return {
             "command": self.command,
             "args": list(self.args),
             **({"env": dict(self.env)} if self.env is not None else {}),
+            **self.options(),
+        }
+
+    def options(self) -> dict[str, object]:
+        """Payload fields both transports share."""
+        return {
             **({"toolPrefix": self.tool_prefix} if self.tool_prefix else {}),
+            **({"toolTimeoutSeconds": self.tool_timeout} if self.tool_timeout is not None else {}),
         }
 
 

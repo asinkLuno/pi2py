@@ -61,7 +61,7 @@ agent = Agent(
     #   不再需要外部 kill
     mcp_servers=[
         McpServer(command="git-mcp", tool_prefix="git"),  # 工具名加前缀（git_status），
-    ],  #   消除跨 server 重名冲突
+    ],  #   消除跨 server 重名冲突；tool_timeout 可放宽单次调用的 60 秒上限
 )
 result = agent.run("记住：我喜欢蓝色")  # result.new_messages 只有本轮新增
 agent.run("我最喜欢什么颜色？")  # 同一 session，记得上一轮

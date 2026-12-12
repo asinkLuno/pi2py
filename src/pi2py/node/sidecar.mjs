@@ -112,6 +112,15 @@ function mcpContentToPi(content) {
 // passed when the caller provided one. Protocol-level errors from callTool
 // are rethrown: the agent loop turns them into error tool results the
 // model can see and react to.
+// `toolTimeoutSeconds` (def.toolTimeoutSeconds) is this server's limit on
+// one tool call; the MCP SDK's own limit is 60 s, too short for a tool
+// that transcribes audio. A timed-out call is cancelled and reaches the
+// model as an error result, like any other tool failure.
+function toolTimeout(def) {
+  const seconds = Number(def.toolTimeoutSeconds);
+  return Number.isFinite(seconds) && seconds > 0 ? { timeout: seconds * 1000 } : {};
+}
+
 async function connectMcpServer(def, onDisconnect) {
   const { Client, StdioClientTransport, StreamableHTTPClientTransport, Type } = await loadMcp();
   let transport;
@@ -152,7 +161,11 @@ async function connectMcpServer(def, onDisconnect) {
     parameters: Type.Unsafe(tool.inputSchema ?? { type: "object" }),
     execute: async (toolCallId, params, signal) => {
       try {
-        const result = await client.callTool({ name: tool.name, arguments: params }, undefined, { signal });
+        const result = await client.callTool(
+          { name: tool.name, arguments: params },
+          undefined,
+          { signal, ...toolTimeout(def) },
+        );
         return {
           content: mcpContentToPi(result.content),
           details: result,
@@ -373,9 +386,9 @@ const commands = {
   // api, apiKey, sessionHeader, compat, models[]); `model` picks one of its
   // model ids. `sessionHeader` names a request header that must carry the
   // session id (opencode-go needs `x-opencode-session`).
-  // `mcpServers[]` (command/args/env/toolPrefix for stdio, or url +
-  // toolPrefix for streamable HTTP) are connected and their tools exposed
-  // to the agent. `persistSession: true` + `sessionId` keeps the agent
+  // `mcpServers[]` (command/args/env/toolPrefix/toolTimeoutSeconds for
+  // stdio, or url + toolPrefix/toolTimeoutSeconds for streamable HTTP) are
+  // connected and their tools exposed to the agent. `persistSession: true` + `sessionId` keeps the agent
   // resident for multi-turn runs; `session.clear` drops it.
   // `skills[]` entries ({name, description, filePath, baseDir} from
   // Python-side discovery) add pi's available_skills prompt block plus a

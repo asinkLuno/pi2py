@@ -243,8 +243,15 @@ def test_mcp_server_validates_at_construction_and_preserves_empty_env() -> None:
     with pytest.raises(ValueError, match="McpServer needs exactly one of"):
         McpServer(command="x", url="http://example.com")
 
-    srv = McpServer(command="python", args=["-V"], env={})
-    assert srv.payload() == {"command": "python", "args": ["-V"], "env": {}}
+    srv = McpServer(command="python", args=["-V"], env={}, tool_timeout=1800)
+    assert srv.payload() == {
+        "command": "python",
+        "args": ["-V"],
+        "env": {},
+        "toolTimeoutSeconds": 1800,
+    }
+    with pytest.raises(ValueError, match="tool_timeout"):
+        McpServer(command="x", tool_timeout=0)
 
 
 def test_total_usage_skips_booleans_and_non_numeric() -> None:

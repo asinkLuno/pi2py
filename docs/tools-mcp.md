@@ -23,7 +23,7 @@ Python 业务进程                        sidecar（Node）
 - **sidecar 侧（pi2py 的活）**：MCP client 把 server 的 tools 转成 pi-agent-core 的 `AgentTool`：
   - `name` / `description` / `parameters`（MCP 的 `inputSchema` 就是 JSON Schema）直接映射；pi 的参数校验走 TypeBox，裸 schema 若不过校验就用 `Type.Unsafe()` 包一层。
   - `execute()` → `tools/call`，返回内容包成 `AgentToolResult.content`（text）；MCP 的 `isError` 结果映射为 `AgentToolResult.isError`——DB 查询失败对模型可见，可改写 SQL 重试。
-- **Python API**：`Agent(mcp_servers=[...])`，每项是 server 定义（stdio 的 `command`/`args`/`env`，或 streamable HTTP 的 `url`；可选 `tool_prefix` 给该 server 的工具名加 `前缀_` 命名空间，消除跨 server 重名冲突）。
+- **Python API**：`Agent(mcp_servers=[...])`，每项是 server 定义（stdio 的 `command`/`args`/`env`，或 streamable HTTP 的 `url`；可选 `tool_prefix` 给该 server 的工具名加 `前缀_` 命名空间，消除跨 server 重名冲突；可选 `tool_timeout` 定这个 server 单次工具调用的秒数上限，不设则沿用 MCP SDK 自带的 60 秒——超时的调用被取消，作为报错结果回给模型，server 仍可继续调用）。
 
 首期只做上面这条：**连接用户自己的 MCP server**。`Agent(tools=[函数])` 自动包 FastMCP 是后续糖，不承诺。
 
