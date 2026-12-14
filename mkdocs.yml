@@ -26,6 +26,7 @@ nav:
   - Sidecar 机制: sidecar.md
   - 工具调用（MCP）: tools-mcp.md
   - Skills: skills.md
+  - Harness（图 + 数据库）: harness.md
 
 markdown_extensions:
   - admonition

@@ -86,7 +86,7 @@ streamable HTTP 模式用 `McpServer(url="https://...")`。注意 `env` 传了�
 ## agno → MCP 迁移映射
 
 | agno | MCP 路线下的等效物 |
-|---|---|
+| ------------------------------ | --------------------------------------------------------------- |
 | `tools=[函数]` 注册 | 函数挂到 FastMCP server，`Agent(mcp_servers=[...])` |
 | 签名 + docstring 自动成 schema | FastMCP 同样从签名/docstring 生成 `inputSchema` |
 | `stop_after_tool_call` | 无直接对应（MCP 无此语义），需要时再看 |
