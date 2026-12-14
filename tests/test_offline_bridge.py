@@ -28,7 +28,7 @@ from pi2py import (
     ensure_sidecar,
 )
 from pi2py._node import _candidates
-from pi2py.agent import RunEvent, _total_usage
+from pi2py.agent import RunEvent, RunOutput, Usage
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
@@ -254,12 +254,18 @@ def test_mcp_server_validates_at_construction_and_preserves_empty_env() -> None:
         McpServer(command="x", tool_timeout=0)
 
 
-def test_total_usage_skips_booleans_and_non_numeric() -> None:
+def test_usage_sums_messages_and_skips_non_numeric() -> None:
     messages = [
         {"usage": {"input": 10, "output": 5, "cached": True, "cost": {"total": 1.0}}},
         {"usage": {"input": 20, "output": 7, "cached": False}},
     ]
-    assert _total_usage(messages) == {"input": 30, "output": 12}
+    usage = Usage.from_messages(messages)
+    assert usage is not None
+    assert usage.input_tokens == 30
+    assert usage.output_tokens == 12
+    assert usage.total_tokens == 42
+    assert usage.cost == 1.0
+    assert RunOutput("x").usage is None
 
 
 def test_audit_log_sanitizes_name_and_avoids_overwrite(
@@ -293,7 +299,7 @@ def test_print_response_stops_live_on_stream_error(
     orig_stop = RunPrinter.close if hasattr(RunPrinter, "close") else None
 
     class FailingAgent(Agent):
-        def run(self, input: str, *, stream: bool = False):  # type: ignore[override]
+        def stream(self, input: str):  # type: ignore[override]
             def gen():
                 yield RunEvent(
                     type="message_start",

@@ -8,7 +8,7 @@ OpenAI chat-completions SSE endpoint:
   session, so the steering message is guaranteed to land mid-run; turn 2
   must carry it as a user message.
 - continue: a follow-up steered while the session is idle must sit in the
-  queue until continue_run() drains it into a second model call.
+  queue until ``continue_()`` drains it into a second model call.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pi2py import Agent, RunOutput
+from pi2py import Agent, RunOutput, Session
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -60,23 +60,7 @@ class _RecordingProcess:
         self.closed = True
 
 
-# --- validation: resident sessions only -------------------------------------
-
-
-def test_steer_requires_resident_session() -> None:
-    with (
-        Agent(model="m", provider={"id": "p"}) as agent,
-        pytest.raises(ValueError, match="persist_session"),
-    ):
-        agent.steer("more detail")
-
-
-def test_continue_requires_resident_session() -> None:
-    with (
-        Agent(model="m", provider={"id": "p"}, session_id="s1") as agent,
-        pytest.raises(ValueError, match="persist_session"),
-    ):
-        agent.continue_run()
+# --- the type system makes steer-without-session unwritable: steer lives on Session ---
 
 
 # --- command payloads ---------------------------------------------------------
@@ -84,11 +68,10 @@ def test_continue_requires_resident_session() -> None:
 
 def test_steer_sends_agent_steer_command() -> None:
     proc = _RecordingProcess()
-    with Agent(
-        model="m", provider={"id": "p"}, session_id="s1", persist_session=True, process=proc
-    ) as agent:
-        agent.steer("focus on performance")
-        agent.steer("queue this", follow_up=True)
+    with Agent(model="m", provider={"id": "p"}, process=proc) as agent:
+        session = agent.session("s1")
+        session.steer("focus on performance")
+        session.steer("queue this", follow_up=True)
     assert proc.calls == [
         ("agent.steer", {"sessionId": "s1", "text": "focus on performance", "followUp": False}),
         ("agent.steer", {"sessionId": "s1", "text": "queue this", "followUp": True}),
@@ -97,10 +80,8 @@ def test_steer_sends_agent_steer_command() -> None:
 
 def test_continue_sends_agent_continue_command() -> None:
     proc = _RecordingProcess()
-    with Agent(
-        model="m", provider={"id": "p"}, session_id="s1", persist_session=True, process=proc
-    ) as agent:
-        out = agent.continue_run()
+    with Agent(model="m", provider={"id": "p"}, process=proc) as agent:
+        out = agent.session("s1").continue_()
     assert proc.calls == [("agent.continue", {"sessionId": "s1"})]
     assert isinstance(out, RunOutput)
     assert out.content == "done"
@@ -173,11 +154,11 @@ def _fake_provider(port: int) -> dict[str, Any]:
     }
 
 
-def _run_in_thread(agent: Agent, prompt: str) -> tuple[threading.Thread, list[RunOutput]]:
+def _run_in_thread(session: Session, prompt: str) -> tuple[threading.Thread, list[RunOutput]]:
     out: list[RunOutput] = []
 
     def work() -> None:
-        out.append(agent.run(prompt))
+        out.append(session.run(prompt))
 
     thread = threading.Thread(target=work)
     thread.start()
@@ -220,15 +201,14 @@ def test_steer_injects_into_running_session() -> None:
         with Agent(
             model="fake-model",
             provider=_fake_provider(server.server_address[1]),
-            session_id="steer-1",
-            persist_session=True,
         ) as agent:
-            thread, out = _run_in_thread(agent, "do the task")
+            session = agent.session("steer-1")
+            thread, out = _run_in_thread(session, "do the task")
             # Wait until the model call is in flight, then steer mid-run.
             deadline = time.monotonic() + 10
             while not fake.requests and time.monotonic() < deadline:
                 time.sleep(0.01)
-            agent.steer("focus on performance")
+            session.steer("focus on performance")
             fake.release.set()
             thread.join(timeout=30)
             assert out
@@ -245,7 +225,7 @@ def test_steer_injects_into_running_session() -> None:
 @needs_node
 @needs_node
 def test_continue_delivers_queued_follow_up() -> None:
-    """continue_run() drains a queued follow-up into a new model turn."""
+    """``continue_()`` drains a queued follow-up into a new model turn."""
 
     def turn(body: dict, count: int) -> list[dict]:
         if count == 1:
@@ -281,14 +261,13 @@ def test_continue_delivers_queued_follow_up() -> None:
         with Agent(
             model="fake-model",
             provider=_fake_provider(server.server_address[1]),
-            session_id="cont-1",
-            persist_session=True,
         ) as agent:
-            first = agent.run("start the task")
+            session = agent.session("cont-1")
+            first = session.run("start the task")
             assert first.content == "first"
             # No run in flight: the follow-up waits in the queue.
-            agent.steer("and then refine it", follow_up=True)
-            resumed = agent.continue_run()
+            session.steer("and then refine it", follow_up=True)
+            resumed = session.continue_()
             assert len(fake.requests) == 2
             assert resumed.content == "second turn"
             second = fake.requests[1]

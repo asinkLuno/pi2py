@@ -157,8 +157,6 @@ def test_async_agent_session_and_timeout_payload() -> None:
     agent = AsyncAgent(
         model="m",
         provider={"id": "p"},
-        session_id="s1",
-        persist_session=True,
         run_timeout=12.0,
         mcp_servers=[
             McpServer(command="git-mcp", tool_prefix="git"),
@@ -167,7 +165,7 @@ def test_async_agent_session_and_timeout_payload() -> None:
     )
 
     async def main() -> None:
-        await agent.run("hi")
+        await agent.session("s1").run("hi")
 
     asyncio.run(main())
     proc = agent._process
@@ -184,38 +182,31 @@ def test_async_agent_session_and_timeout_payload() -> None:
 
 
 def test_async_agent_validates_arguments() -> None:
-    with pytest.raises(ValueError, match="persist_session"):
-        AsyncAgent(model="m", provider={"id": "p"}, persist_session=True)
+    with pytest.raises(TypeError):
+        AsyncAgent(model="m", provider={"id": "p"}, persist_session=True)  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="run_timeout"):
         AsyncAgent(model="m", provider={"id": "p"}, run_timeout=0)
 
 
-def test_async_agent_clear_session() -> None:
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=FakeAsyncProcess())
-    assert asyncio.run(agent.clear_session()) is False  # no session_id
-
+def test_async_session_clear() -> None:
     dropped = FakeAsyncProcess({"cleared": True, "dropped": True})
-    agent = AsyncAgent(
-        model="m",
-        provider={"id": "p"},
-        session_id="s1",
-        persist_session=True,
-        process=dropped,
-    )
-    assert asyncio.run(agent.clear_session()) is True
+    agent = AsyncAgent(model="m", provider={"id": "p"}, process=dropped)
+
+    async def main() -> bool:
+        return await agent.session("s1").clear()
+
+    assert asyncio.run(main()) is True
     command, payload, _ = dropped.calls[0]
     assert command == "session.clear"
     assert payload == {"sessionId": "s1"}
 
     kept = FakeAsyncProcess({"cleared": True, "dropped": False})
-    agent = AsyncAgent(
-        model="m",
-        provider={"id": "p"},
-        session_id="s2",
-        persist_session=True,
-        process=kept,
-    )
-    assert asyncio.run(agent.clear_session()) is False
+    agent = AsyncAgent(model="m", provider={"id": "p"}, process=kept)
+
+    async def main2() -> bool:
+        return await agent.session("s2").clear()
+
+    assert asyncio.run(main2()) is False
 
 
 def test_async_agent_run_skill_injects_for_one_run_only(tmp_path: Path) -> None:
@@ -245,7 +236,10 @@ def test_async_agent_streams_events_and_new_messages() -> None:
     agent = AsyncAgent(model="m", provider={"id": "p"}, process=fake)
 
     async def collect() -> list:
-        return [e async for e in agent.run("hi", stream=True)]
+        stream = agent.stream("hi")
+        events = [e async for e in stream]
+        assert stream.output.content == "hello"
+        return events
 
     events = asyncio.run(collect())
     assert [e.type for e in events] == ["agent_start", "message_update"]
@@ -302,8 +296,6 @@ def test_sync_agent_matches_async_payload() -> None:
     sync_agent = Agent(
         model="m",
         provider={"id": "p"},
-        session_id="s1",
-        persist_session=True,
         run_timeout=5.0,
         process=sync_fake,
     )
@@ -313,8 +305,6 @@ def test_sync_agent_matches_async_payload() -> None:
     async_agent = AsyncAgent(
         model="m",
         provider={"id": "p"},
-        session_id="s1",
-        persist_session=True,
         run_timeout=5.0,
         process=async_fake,
     )
@@ -326,26 +316,15 @@ def test_sync_agent_matches_async_payload() -> None:
     assert sync_timeout == async_timeout
 
 
-def test_async_agent_steer_and_continue_require_resident_session() -> None:
-    agent = AsyncAgent(model="m", provider={"id": "p"})
-
-    async def main() -> None:
-        await agent.steer("mid-run guidance")
-
-    with pytest.raises(ValueError, match="persist_session"):
-        asyncio.run(main())
-
-
 def test_async_agent_steer_and_continue_payloads() -> None:
     proc = FakeAsyncProcess()
-    agent = AsyncAgent(
-        model="m", provider={"id": "p"}, session_id="s1", persist_session=True, process=proc
-    )
+    agent = AsyncAgent(model="m", provider={"id": "p"}, process=proc)
 
     async def main() -> RunOutput:
-        await agent.steer("focus on performance")
-        await agent.steer("queue this", follow_up=True)
-        return await agent.continue_run()
+        session = agent.session("s1")
+        await session.steer("focus on performance")
+        await session.steer("queue this", follow_up=True)
+        return await session.continue_()
 
     out = asyncio.run(main())
     assert [(c, p) for c, p, _ in proc.calls] == [

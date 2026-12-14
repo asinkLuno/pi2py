@@ -48,7 +48,7 @@ def test_agent_streams_events() -> None:
         provider=PROVIDER,
         instructions=["Answer in Chinese.", "Keep it to one sentence."],
     )
-    events = list(agent.run("用一句话解释什么是 JSONL 协议", stream=True))
+    events = list(agent.stream("用一句话解释什么是 JSONL 协议"))
     types = [e.type for e in events]
     assert types[0] == "agent_start"
     assert types[-1] == "agent_end"
@@ -100,7 +100,7 @@ def test_audit_log_records_failures(tmp_path: Path) -> None:
 
 def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, name="s", audit_dir=tmp_path)
-    events = list(agent.run("hi", stream=True))
+    events = list(agent.stream("hi"))
     assert events
     # the audit entry is written before the stream's end sentinel, so it
     # is on disk by the time the generator is exhausted

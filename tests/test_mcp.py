@@ -56,9 +56,10 @@ class _FakeOpenAI:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length))
                 fake.requests.append(body)
-                payload = b"".join(
-                    f"data: {json.dumps(c)}\n\n".encode() for c in fake._script(body)
-                ) + b"data: [DONE]\n\n"
+                payload = (
+                    b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in fake._script(body))
+                    + b"data: [DONE]\n\n"
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(payload)))
