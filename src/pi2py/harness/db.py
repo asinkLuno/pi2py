@@ -426,6 +426,15 @@ class RunStore:
         ).fetchall()
         return [ArtifactRecord(**r) for r in rows]
 
+    def artifact_named(self, attempt_id: int, name: str) -> ArtifactRecord | None:
+        row = self._db.execute(
+            "SELECT a.attempt_id, t.run_id, t.node_id, a.name, a.sha256, b.media_type, b.size"
+            " FROM artifacts a JOIN attempts t ON t.id = a.attempt_id"
+            " JOIN blobs b ON b.sha256 = a.sha256 WHERE a.attempt_id = ? AND a.name = ?",
+            (attempt_id, name),
+        ).fetchone()
+        return ArtifactRecord(**row) if row is not None else None
+
     def read_blob(self, sha256: str) -> bytes:
         row = self._db.execute(
             "SELECT content, path FROM blobs WHERE sha256 = ?", (sha256,)

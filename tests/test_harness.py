@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +20,23 @@ USAGE = {"input": 10, "output": 5, "cost": {"total": 0.25}}
 class ScriptedProcess(ProcessHandle):
     """Answers ``agent.run`` from a ``payload -> content`` function and records payloads."""
 
-    def __init__(self, reply: Any = lambda payload: "ok") -> None:
+    def __init__(
+        self,
+        reply: Any = lambda payload: "ok",
+        events: list[dict[str, Any]] | None = None,
+        new_messages: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.reply = reply
+        self.events = events
+        self.new_messages = new_messages
         self.requests: list[dict[str, Any]] = []
 
     def request(self, command, payload=None, *, timeout=None, on_event=None) -> Record:
         assert command == "agent.run"
         self.requests.append(dict(payload or {}))
+        if on_event is not None:
+            for event in self.events or []:
+                on_event({"kind": "agent", "event": event})
         out = self.reply(self.requests[-1])
         if isinstance(out, Exception):
             raise out
@@ -33,6 +45,7 @@ class ScriptedProcess(ProcessHandle):
             "messages": [
                 {"role": "assistant", "content": [{"type": "text", "text": out}], "usage": USAGE}
             ],
+            "newMessages": self.new_messages,
         }
 
     def close(self) -> None: ...
@@ -101,7 +114,7 @@ def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]) -> N
     assert '"title": "Score"' in proc.requests[1]["instructions"]
     assert h.store.get_run(result.run_id).status == "completed"
     names = sorted(a.name for a in h.artifacts(result.run_id))
-    assert names == ["notes.txt", "response", "response"]
+    assert names == ["messages", "messages", "notes.txt", "response", "response"]
     notes = next(a for a in h.artifacts(result.run_id) if a.name == "notes.txt")
     assert h.read(notes) == b"notes on graphs"
     assert h.runs()[0].id == result.run_id
@@ -288,7 +301,7 @@ def test_serve_exposes_graph_runs_attempts_and_events(
             with urllib.request.urlopen(url + path, timeout=5) as resp:
                 return json.load(resp)
 
-        assert get("/api/graph") == {"name": "essay", "mermaid": h.render()}
+        assert get("/api/graph") == {"name": "essay", "mermaid": h.render(), "nodes": ["work"]}
         assert [r["id"] for r in get("/api/runs")] == [1]
         attempts = get("/api/runs/1/attempts")
         assert [(a["node_id"], a["status"], a["output"]) for a in attempts] == [
@@ -307,3 +320,142 @@ def test_serve_exposes_graph_runs_attempts_and_events(
 
         page = urllib.request.urlopen(url + "/", timeout=5).read()
         assert b'<div id="root">' in page
+
+
+def _streamed_events() -> list[dict[str, Any]]:
+    """What the sidecar sends for one assistant turn with a thought and one tool call."""
+    assistant = {
+        "role": "assistant",
+        "model": "prov/m",
+        "content": [
+            {"type": "thinking", "thinking": "hm", "thinkingSignature": "secret"},
+            {"type": "text", "text": "look"},
+            {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "a.txt"}},
+        ],
+    }
+    return [
+        {"type": "message_start", "message": {**assistant, "content": []}},
+        {
+            "type": "message_update",
+            "message": {**assistant, "content": [{"type": "thinking", "thinking": "h"}]},
+            "assistantMessageEvent": {"type": "thinking_delta", "delta": "hm"},
+        },
+        {
+            "type": "message_update",
+            "message": {**assistant, "content": [{"type": "text", "text": "l"}]},
+            "assistantMessageEvent": {"type": "text_delta", "delta": "ook"},
+        },
+        {"type": "message_end", "message": assistant},
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "c1",
+            "toolName": "read",
+            "args": {"path": "a.txt"},
+        },
+        {
+            "type": "tool_execution_end",
+            "toolCallId": "c1",
+            "toolName": "read",
+            "result": {"content": [{"type": "text", "text": "data"}]},
+            "isError": False,
+            "durationMs": 12,
+        },
+        {
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "c1",
+                "toolName": "read",
+                "content": [{"type": "text", "text": "data"}],
+                "isError": False,
+                "durationMs": 12,
+            },
+        },
+    ]
+
+
+def test_ai_node_streams_tidy_messages_and_stores_them(h: Harness[State, str, str]) -> None:
+    events: list[dict[str, Any]] = []
+    h.on_event = events.append
+    h._process = ScriptedProcess(lambda p: f"done {p['input']}", events=_streamed_events())
+    work = h.ai("work", "do {inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    result = h.run("x")
+
+    attempt = h.attempts(result.run_id)[0]
+    assert h.messages(attempt.id) == [
+        {
+            "role": "assistant",
+            "model": "prov/m",
+            "blocks": [
+                {"type": "thinking", "thinking": "hm"},
+                {"type": "text", "text": "look"},
+                {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "a.txt"}},
+            ],
+        },
+        {
+            "role": "toolResult",
+            "toolCallId": "c1",
+            "toolName": "read",
+            "content": "data",
+            "isError": False,
+            "durationMs": 12,
+        },
+    ]
+    patches = [
+        {k: v for k, v in e.items() if k in ("op", "index", "field", "delta")}
+        for e in events
+        if e["type"] == "attempt_messages"
+    ]
+    assert patches == [
+        {"op": "set", "index": 0},
+        {"op": "delta", "index": 0, "field": "thinking", "delta": "hm"},
+        {"op": "delta", "index": 0, "field": "text", "delta": "ook"},
+        {"op": "set", "index": 0},
+        {"op": "set", "index": 1},
+    ]
+    assert "secret" not in json.dumps(h.messages(attempt.id))
+    assert h.messages(h.attempts(result.run_id)[0].id)[1]["content"] == "data"
+
+
+def test_function_node_has_no_messages(h: Harness[State, str, str]) -> None:
+    work = h.step(lambda ctx: f"done {ctx.inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    assert h.messages(h.run("x").attempts[0].id) == []
+
+
+def test_messages_endpoint(h: Harness[State, str, str]) -> None:
+    h._process = ScriptedProcess(lambda p: f"done {p['input']}", events=_streamed_events())
+    work = h.ai("work", "do {inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    result = h.run("x")
+    with h.serve() as (url, _events):
+        with urllib.request.urlopen(
+            f"{url}/api/attempts/{result.attempts[0].id}/messages", timeout=5
+        ) as resp:
+            body = json.load(resp)
+        assert [m["role"] for m in body] == ["assistant", "toolResult"]
+        with pytest.raises(Exception, match="404"):
+            urllib.request.urlopen(f"{url}/api/attempts/99/messages", timeout=5)
+
+
+def test_verbose_run_prints_each_node(h: Harness[State, str, str]) -> None:
+    from rich.console import Console
+
+    from pi2py.harness.print import HarnessPrinter
+
+    console = Console(record=True, width=120, force_terminal=False)
+    h._process = ScriptedProcess(lambda p: f"done {p['input']}", events=_streamed_events())
+    work = h.ai("work", "do {inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    with HarnessPrinter(h, console=console).installed(True):
+        result = h.run("x")
+    text = console.export_text()
+    assert "▸ work" in text
+    assert "hm" in text
+    assert "look" in text
+    assert "⚙ read(" in text
+    assert "↳ read: data · 12 ms" in text
+    assert "✓ work completed" in text
+    assert f"run #{result.run_id} completed" in text
+    assert h.on_event is None  # the chain is undone afterwards

@@ -138,13 +138,17 @@ class HarnessServer:
                 h = server.harness
                 parts = path.strip("/").split("/")  # ["api", ...]
                 if path == "/api/graph":
-                    return {"name": h.name, "mermaid": h.render()}
+                    return {"name": h.name, "mermaid": h.render(), "nodes": h.node_ids}
                 if path == "/api/runs":
                     return [_run(r) for r in h.runs()]
                 if len(parts) == 4 and parts[2].isdigit() and parts[3] == "attempts":
                     run_id = int(parts[2])
                     h.store.get_run(run_id)
                     return [_attempt(a) for a in h.attempts(run_id)]
+                if len(parts) == 4 and parts[2].isdigit() and parts[3] == "messages":
+                    attempt_id = int(parts[2])
+                    h.store.get_attempt(attempt_id)  # 404 for unknown ids
+                    return h.messages(attempt_id)
                 raise StoreError(f"unknown resource {path!r}")
 
             def _json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:

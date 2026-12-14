@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Layout, Segmented, Space, Table, Tag, Typography, theme } from 'antd';
-import { ApartmentOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, CloseOutlined } from '@ant-design/icons';
 import mermaid from 'mermaid';
+import MessageList, { useAttemptMessages, useEvents } from './Messages';
+
+const { Text, Paragraph } = Typography;
 
 mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' });
 
@@ -33,26 +36,32 @@ function latestByNode(attempts) {
   return out;
 }
 
+/** Re-fetch shortly after any event; a node start+finish pair becomes one refresh. */
 function usePollOnEvents(refresh) {
-  useEffect(() => {
-    const source = new EventSource('/api/events');
-    let timer = null;
-    const bump = () => {
-      clearTimeout(timer);
-      timer = setTimeout(refresh, 80); // a node start+finish pair is one refresh
-    };
-    source.onmessage = bump;
-    return () => {
-      clearTimeout(timer);
-      source.close();
-    };
-  }, [refresh]);
+  const timer = useRef(null);
+  useEvents(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(refresh, 80);
+  });
 }
 
-function Diagram({ mermaid: text, byNode }) {
+/** A diagram node (`g.node`, id like `…-state-<id>-<n>`) back to its node id, if known. */
+function nodeIdOf(element, known) {
+  const id = element.id || '';
+  return known.find((n) => id.includes(`-state-${n}-`) || id.endsWith(`-${n}`)) ?? null;
+}
+
+function preview(value, max = 80) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+function Diagram({ mermaid: text, byNode, nodes, onSelect }) {
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
   const counter = useRef(0);
+  const host = useRef(null);
   useEffect(() => {
     const styled = Object.entries(NODE_STYLE)
       .map(([status, css]) => `classDef ${status} ${css}`)
@@ -68,8 +77,18 @@ function Diagram({ mermaid: text, byNode }) {
       })
       .catch((e) => setError(String(e)));
   }, [text, byNode]);
+  useEffect(() => {
+    // mermaid owns the svg markup; clicks are wired up after it is in the document
+    for (const g of host.current?.querySelectorAll('g.node') ?? []) {
+      const nodeId = nodeIdOf(g, nodes);
+      if (!nodeId) continue;
+      g.style.cursor = 'pointer';
+      g.addEventListener('click', () => onSelect(nodeId));
+      g.setAttribute('title', nodeId);
+    }
+  }, [svg, nodes, onSelect]);
   if (error) return <Alert type="error" showIcon message="图渲染失败" description={error} />;
-  return <div style={{ overflow: 'auto' }} dangerouslySetInnerHTML={{ __html: svg }} />;
+  return <div ref={host} style={{ overflow: 'auto' }} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 const columns = [
@@ -116,6 +135,7 @@ export default function App() {
   const [runs, setRuns] = useState([]);
   const [runId, setRunId] = useState(null);
   const [attempts, setAttempts] = useState([]);
+  const [selected, setSelected] = useState(null);
 
   const refresh = useMemo(
     () => async () => {
@@ -135,10 +155,19 @@ export default function App() {
   }, [refresh]);
   usePollOnEvents(refresh);
   useEffect(() => {
+    // `#<node id>` opens that node's drawer
+    const open = () => setSelected(decodeURIComponent(location.hash.slice(1)) || null);
+    open();
+    addEventListener('hashchange', open);
+    return () => removeEventListener('hashchange', open);
+  }, []);
+  useEffect(() => {
     if (runId == null) return;
     getJson(`/api/runs/${runId}/attempts`).then(setAttempts).catch(() => setAttempts([]));
   }, [runId, runs]);
 
+  const attempt = attempts.findLast((a) => a.node_id === selected) ?? null;
+  const messages = useAttemptMessages(attempt?.id ?? null); // hooks stay before any early return
   if (!graph) return null;
   if (graph.error)
     return <Alert type="warning" showIcon message="无法连接 harness" description={graph.error} />;
@@ -158,10 +187,42 @@ export default function App() {
       </Layout.Header>
       <Layout>
         <Layout.Content style={{ padding: 16, background: colorBgContainer }}>
-          <Diagram mermaid={graph.mermaid} byNode={byNode} />
+          <Diagram
+            mermaid={graph.mermaid}
+            byNode={byNode}
+            nodes={graph.nodes ?? []}
+            onSelect={setSelected}
+          />
         </Layout.Content>
         <Layout.Sider width={560} theme="light" style={{ padding: 16, overflow: 'auto' }}>
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            {attempt && (
+              <>
+                <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                  <Space>
+                    <Typography.Title level={5} style={{ margin: 0 }}>
+                      {selected}
+                    </Typography.Title>
+                    <Tag color={STATUS[attempt.status]?.color}>{STATUS[attempt.status]?.text || attempt.status}</Tag>
+                    {attempt.model && <Text type="secondary">{attempt.model}</Text>}
+                  </Space>
+                  <Typography.Link onClick={() => setSelected(null)}>
+                    <CloseOutlined /> 关闭
+                  </Typography.Link>
+                </Space>
+                <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                  尝试 #{attempt.seq} · 输入 <Text code>{preview(attempt.inputs)}</Text>
+                </Paragraph>
+                {attempt.error && <Alert type="error" showIcon message={attempt.error} />}
+                {messages.length ? (
+                  <MessageList messages={messages} />
+                ) : attempt.status === 'running' ? null : (
+                  <Paragraph type="secondary">
+                    函数节点没有 AI 消息。输出：<Text code>{preview(attempt.output, 160) || '—'}</Text>
+                  </Paragraph>
+                )}
+              </>
+            )}
             <Segmented block value={runId} options={runOptions} onChange={setRunId} />
             <Table
               size="small"
@@ -169,6 +230,8 @@ export default function App() {
               pagination={false}
               columns={columns}
               dataSource={attempts}
+              onRow={(a) => ({ onClick: () => setSelected(a.node_id), style: { cursor: 'pointer' } })}
+              rowClassName={(a) => (a.node_id === selected ? 'ant-table-row-selected' : '')}
               title={() => '节点尝试'}
             />
             <Table

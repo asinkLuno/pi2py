@@ -123,7 +123,19 @@ cd ui && yarn && yarn build      # 输出到 src/pi2py/harness/ui/dist
 cd ui && yarn dev                # 开发时热更新，/api 代理到 127.0.0.1:8765
 ```
 
-没构建也不影响 Python 侧：`/api/graph`、`/api/runs`、`/api/runs/<id>/attempts`、`/api/events` 照常可用。事件也可以在 Python 里拿：`h.on_event = callback`，回调收到 `attempt_started` / `attempt_finished` / `run_finished` 字典。
+点击图里的节点（或节点尝试表的一行，或直接打开 `#<节点 id>`）会在右侧显示该节点最近一次尝试的消息：思考过程折叠、正文按 markdown 渲染、每次工具调用的参数和结果（长结果折叠）、运行中的节点实时流式输出。页面地址加 `#write` 这样的节点 id 可以直接打开某个节点。
+
+没构建也不影响 Python 侧：`/api/graph`、`/api/runs`、`/api/runs/<id>/attempts`、`/api/attempts/<id>/messages`、`/api/events` 照常可用。事件也可以在 Python 里拿：`h.on_event = callback`，回调收到 `attempt_started` / `attempt_messages` / `attempt_finished` / `run_finished` 字典。
+
+### 消息记录与终端输出
+
+AI 节点默认以流式方式调用模型，整理后的消息（去掉签名等细节）作为该次尝试的 `messages` 产物入库，`h.messages(attempt_id)` 或 `/api/attempts/<id>/messages` 读取；`ask(..., output=Schema)` 需要结构化输出时走非流式调用，消息同样入库。函数节点没有消息，只有输入 / 输出。
+
+```python
+h.run(verbose=True)              # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
+```
+
+`verbose` 只影响这一次 run（`rerun` 同理），不传时终端保持安静，网页端仍能实时看到。
 
 ## 限制
 

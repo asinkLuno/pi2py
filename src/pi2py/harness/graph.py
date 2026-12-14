@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -39,6 +40,8 @@ from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings
 from .db import ArtifactRecord, AttemptRecord, RunRecord, RunStore, dumps, loads
+from .messages import MESSAGES_ARTIFACT, MessageLog
+from .print import HarnessPrinter
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -163,6 +166,10 @@ class NodeContext[StateT = Any, InputT = Any]:
         """Persist ``content`` under this attempt; the same name replaces the link."""
         return self.deps.store.save_artifact(self.attempt_id, name, content, media_type=media_type)
 
+    def emit(self, event: dict[str, Any]) -> None:
+        """Send a progress event about this attempt to ``harness.on_event`` (and the web UI)."""
+        self.deps.emit({"type": "attempt_event", "node_id": self.node_id, **event})
+
     def ask(
         self,
         prompt: str,
@@ -228,10 +235,30 @@ class NodeContext[StateT = Any, InputT = Any]:
             else None
         )
         call = agent.session(session_id) if session_id else agent
-        result = await asyncio.to_thread(call.run, prompt, output_schema=output)
-        assert isinstance(result, RunOutput)  # run() never returns a stream
+        log = MessageLog()
+
+        def patch(ops: list[dict[str, Any]]) -> None:
+            for op in ops:
+                self.emit({"type": "attempt_messages", "attempt_id": self.attempt_id, **op})
+
+        def plain() -> RunOutput:
+            result = call.run(prompt, output_schema=output)
+            patch(log.extend(result.new_messages))
+            return result
+
+        def streamed() -> RunOutput:
+            stream = call.stream(prompt)
+            for event in stream:
+                patch(log.feed(event))
+            return stream.output
+
+        # structured output needs run(); otherwise stream() so viewers follow along live
+        result = await asyncio.to_thread(plain if output is not None else streamed)
         self.usage.add(result.usage)
         self.artifact("response", result.content, media_type="text/markdown")
+        self.deps.store.save_artifact(
+            self.attempt_id, MESSAGES_ARTIFACT, dumps(log.messages), media_type="application/json"
+        )
         return result
 
 
@@ -330,7 +357,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             )
             return result.structured_output if output is not None else result.content
 
-        return cast(
+        step = cast(
             "AnyStep",
             self._builder.step(
                 cast(
@@ -344,6 +371,8 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 node_id=node_id,
             ),
         )
+        self._steps[node_id] = step
+        return step
 
     def _recorded(
         self, node_id: str, fn: NodeFn, model: str | None
@@ -437,6 +466,11 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             self._graph = self._builder.build()
         return self._graph
 
+    @property
+    def node_ids(self) -> list[str]:
+        """Every registered node id, in definition order."""
+        return list(self._steps)
+
     def serve(self, *, port: int = 0) -> HarnessServer:
         """Serve the local UI (graph, runs, live node highlight) on ``http://127.0.0.1:<port>``.
 
@@ -452,13 +486,20 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     # -- running ---------------------------------------------------------------
 
-    def run(self, inputs: InputT | None = None, *, state: StateT | None = None) -> RunResult:
-        """Execute the graph once and record every node as an attempt."""
-        return asyncio.run(self.arun(inputs, state=state))
+    def run(
+        self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
+    ) -> RunResult:
+        """Execute the graph once and record every node as an attempt.
 
-    async def arun(self, inputs: InputT | None = None, *, state: StateT | None = None) -> RunResult:
+        ``verbose=True`` prints every node's progress to the terminal as it runs.
+        """
+        return asyncio.run(self.arun(inputs, state=state, verbose=verbose))
+
+    async def arun(
+        self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
+    ) -> RunResult:
         run_id = self.store.create_run(self.name, inputs)
-        return await self._execute(run_id, state, inputs, first=None)
+        return await self._execute(run_id, state, inputs, first=None, verbose=verbose)
 
     def rerun(
         self,
@@ -468,6 +509,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         patch_state: Mapping[str, Any] | None = None,
         patch_inputs: Any = None,
         set_model: Mapping[str, str] | None = None,
+        verbose: bool = False,
     ) -> RunResult:
         """Rerun a recorded run, in place or as a child run.
 
@@ -486,6 +528,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 patch_state=patch_state,
                 patch_inputs=patch_inputs,
                 set_model=set_model,
+                verbose=verbose,
             )
         )
 
@@ -497,6 +540,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         patch_state: Mapping[str, Any] | None = None,
         patch_inputs: Any = None,
         set_model: Mapping[str, str] | None = None,
+        verbose: bool = False,
     ) -> RunResult:
         attempts = self.store.list_attempts(run_id)
         target = _rerun_target(run_id, attempts, from_node)
@@ -528,7 +572,9 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             model_overrides=dict(set_model or {}),
             retry_of={target.node_id: target.id} if from_node is None else {},
         )
-        return await self._execute(new_run, state, None, first=[request], deps=deps)
+        return await self._execute(
+            new_run, state, None, first=[request], deps=deps, verbose=verbose
+        )
 
     async def _execute(
         self,
@@ -538,29 +584,36 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         *,
         first: Any,
         deps: RunDeps | None = None,
+        verbose: bool = False,
     ) -> RunResult:
         deps = deps or RunDeps(run_id, self.store, self)
-        try:
-            async with self.build().iter(
-                state=state, deps=deps, inputs=cast("InputT", inputs)
-            ) as graph_run:
-                batch = await graph_run.next(first)
-                while not isinstance(batch, EndMarker):
-                    batch = await graph_run.next()
-                output = batch.value
-        except BaseException as e:
-            error = f"{type(e).__name__}: {e}"
-            self.store.finish_run(run_id, status="failed", error=error)
-            deps.emit({"type": "run_finished", "status": "failed", "error": error})
-            raise
-        self.store.finish_run(run_id, status="completed", output=output)
-        deps.emit({"type": "run_finished", "status": "completed", "output": output})
+        with HarnessPrinter(self).installed(verbose):
+            try:
+                async with self.build().iter(
+                    state=state, deps=deps, inputs=cast("InputT", inputs)
+                ) as graph_run:
+                    batch = await graph_run.next(first)
+                    while not isinstance(batch, EndMarker):
+                        batch = await graph_run.next()
+                    output = batch.value
+            except BaseException as e:
+                error = f"{type(e).__name__}: {e}"
+                self.store.finish_run(run_id, status="failed", error=error)
+                deps.emit({"type": "run_finished", "status": "failed", "error": error})
+                raise
+            self.store.finish_run(run_id, status="completed", output=output)
+            deps.emit({"type": "run_finished", "status": "completed", "output": output})
         return RunResult(run_id, "completed", output, self.store.list_attempts(run_id))
 
     # -- querying --------------------------------------------------------------
 
     def attempts(self, run_id: int) -> list[AttemptRecord]:
         return self.store.list_attempts(run_id)
+
+    def messages(self, attempt_id: int) -> list[dict[str, Any]]:
+        """The tidy messages an AI node exchanged during one attempt (empty for function nodes)."""
+        record = self.store.artifact_named(attempt_id, MESSAGES_ARTIFACT)
+        return json.loads(self.read(record)) if record is not None else []
 
     def lineage(self, run_id: int) -> list[AttemptRecord]:
         """Each node's result and the original attempt it came from (copies resolved)."""
