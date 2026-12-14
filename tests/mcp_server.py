@@ -49,7 +49,7 @@ def handle(msg: dict) -> dict | None:
             "capabilities": {},
             "serverInfo": {"name": "test-mcp", "version": "1.0"},
         }
-    if method.startswith("notifications/"):
+    if method and method.startswith("notifications/"):
         return None  # notification (initialized, cancelled, …) — no id, no response
     if method == "tools/list":
         return {"tools": TOOLS}

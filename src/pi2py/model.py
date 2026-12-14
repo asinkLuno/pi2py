@@ -83,6 +83,11 @@ class ModelInfo(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: str
+    reasoning: bool = False
+
+    def payload(self) -> dict[str, Any]:
+        """Only what was declared, so an unlisted model adds nothing to the sidecar config."""
+        return self.model_dump(exclude_unset=True)
 
 
 class Provider(BaseModel):
@@ -121,6 +126,7 @@ class Provider(BaseModel):
     def payload(self) -> dict[str, Any]:
         """The dict the sidecar expects: camelCase keys, empty fields dropped."""
         data = self.model_dump(by_alias=True, exclude_none=True)
+        data["models"] = [m.payload() for m in self.models]
         return {k: v for k, v in data.items() if v not in ({}, [])}
 
 
@@ -211,6 +217,8 @@ class ModelRegistry:
 
     @staticmethod
     def _model_in(provider: Provider, model_id: str) -> ModelInfo:
+        if not provider.models:  # nothing declared: the sidecar is the judge
+            return ModelInfo(id=model_id)
         for m in provider.models:
             if m.id == model_id:
                 return m

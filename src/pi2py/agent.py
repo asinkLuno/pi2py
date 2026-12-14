@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 import uuid
-import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -92,12 +91,12 @@ class Usage:
                 continue
             seen = True
             total += cls(
-                input_tokens=_num(raw.get("input")),
-                output_tokens=_num(raw.get("output")),
-                cache_read_tokens=_num(raw.get("cacheRead")),
-                cache_write_tokens=_num(raw.get("cacheWrite")),
-                reasoning_tokens=_num(raw.get("reasoning")),
-                total_tokens=_num(raw.get("totalTokens", _computed_total(raw))),
+                input_tokens=int(_num(raw.get("input"))),
+                output_tokens=int(_num(raw.get("output"))),
+                cache_read_tokens=int(_num(raw.get("cacheRead"))),
+                cache_write_tokens=int(_num(raw.get("cacheWrite"))),
+                reasoning_tokens=int(_num(raw.get("reasoning"))),
+                total_tokens=int(_num(raw.get("totalTokens", _computed_total(raw)))),
                 cost=_num(_cost(raw)),
             )
         return total if seen else None
@@ -195,7 +194,9 @@ def _ame_delta(raw: Mapping[str, object], event_type: str, kind: str) -> str:
 class RunStream(Iterator[RunEvent]):
     """Events of one streaming run; ``.output`` is the result once drained."""
 
-    def __init__(self, events: Iterator[RunEvent], output: Callable[[], RunOutput]) -> None:
+    def __init__(
+        self, events: Iterator[RunEvent], output: Callable[[RunStream], RunOutput]
+    ) -> None:
         self._events = events
         self._output = output
         self.collected: list[RunEvent] = []
@@ -218,7 +219,7 @@ class RunStream(Iterator[RunEvent]):
         """The finished run's output; only valid after the stream is exhausted."""
         if not self._done:
             raise RuntimeError("stream is not exhausted yet — iterate it to the end first")
-        return self._output()
+        return self._output(self)
 
     def drain(self) -> RunOutput:
         """Consume the remaining events and return ``.output``."""
@@ -585,22 +586,13 @@ class Agent(_AgentCore):
 
     # -- runs ----------------------------------------------------------------
 
-    def run(
-        self, input: str, *, output_schema: type[BaseModel] | None = None, stream: bool = False
-    ) -> RunOutput | RunStream:
+    def run(self, input: str, *, output_schema: type[BaseModel] | None = None) -> RunOutput:
         """Run one prompt to completion and return the assistant output.
 
         ``output_schema`` makes the reply a validated instance of that
-        pydantic model, on ``.structured_output``. ``stream=True`` is
-        deprecated: use :meth:`stream`.
+        pydantic model, on ``.structured_output``. For events as they
+        arrive, use :meth:`stream`.
         """
-        if stream:
-            warnings.warn(
-                "Agent.run(stream=True) is deprecated; use Agent.stream(input)",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            return self.stream(input)
         return self._run(self._instructions, input, {}, output_schema=output_schema)
 
     def stream(self, input: str) -> RunStream:
@@ -719,14 +711,7 @@ class Agent(_AgentCore):
                     return
                 yield event
 
-        collected: list[RunEvent] = []
-
-        def consume() -> Iterator[RunEvent]:
-            for event in generate():
-                collected.append(event)
-                yield event
-
-        return RunStream(consume(), lambda: _run_output(result[0], t0[0], collected))
+        return RunStream(generate(), lambda stream: _run_output(result[0], t0[0], stream.collected))
 
     def _steer(self, session_id: str, text: str, *, follow_up: bool) -> None:
         self._ensure_process().request(

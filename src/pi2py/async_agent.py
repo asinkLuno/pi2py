@@ -46,7 +46,9 @@ __all__ = (
 class AsyncRunStream:
     """Events of one streaming async run; ``.output`` is the result once drained."""
 
-    def __init__(self, events: AsyncIterator[RunEvent], output: Any) -> None:
+    def __init__(
+        self, events: AsyncIterator[RunEvent], output: Callable[[AsyncRunStream], RunOutput]
+    ) -> None:
         self._events = events
         self._output = output
         self.collected: list[RunEvent] = []
@@ -69,7 +71,7 @@ class AsyncRunStream:
         """The finished run's output; only valid after the stream is exhausted."""
         if not self._done:
             raise RuntimeError("stream is not exhausted yet — iterate it to the end first")
-        return self._output()
+        return self._output(self)
 
     async def drain(self) -> RunOutput:
         """Consume the remaining events and return ``.output``."""
@@ -260,14 +262,9 @@ class AsyncAgent(_AgentCore):
             if failure:
                 raise failure[0]
 
-        async def consume() -> AsyncIterator[RunEvent]:
-            async for event in generate():
-                yield event
-
-        stream: AsyncRunStream = AsyncRunStream(None, None)  # type: ignore[arg-type]
-        stream._events = consume()
-        stream._output = lambda: _run_output(result[0], t0[0], stream.collected)
-        return stream
+        return AsyncRunStream(
+            generate(), lambda stream: _run_output(result[0], t0[0], stream.collected)
+        )
 
     async def _steer(self, session_id: str, text: str, *, follow_up: bool) -> None:
         await (await self._ensure_process()).request(

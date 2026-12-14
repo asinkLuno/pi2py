@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from pi2py import McpServer, SidecarCommandError
-from pi2py.agent import Agent, RunEvent, RunOutput, Session, Usage
+from pi2py import McpServer, RunError, SidecarCommandError
+from pi2py.agent import Agent, RunOutput, Session, Usage
 from pi2py.model import ModelRegistry, ModelResolutionError, Provider
 from pi2py.structured import StructuredOutputError
 
@@ -38,7 +38,7 @@ class Score(BaseModel):
 class StubProcess:
     """Replays canned replies per command and records every request."""
 
-    def __init__(self, replies: list[str | Exception]) -> None:
+    def __init__(self, replies: list[str | dict[str, Any] | Exception]) -> None:
         self.replies = list(replies)
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.closed = False
@@ -94,7 +94,7 @@ def test_agent_rejects_unknown_model_and_persist_session() -> None:
     with pytest.raises(ModelResolutionError, match="m-small"):
         Agent(model="nope", provider=PROVIDER)
     with pytest.raises(TypeError):
-        Agent(model="m-small", provider=PROVIDER, persist_session=True)  # type: ignore[call-arg]
+        Agent(model="m-small", provider=PROVIDER, persist_session=True)  # ty: ignore[unknown-argument]
 
 
 # --- run / usage ------------------------------------------------------------
@@ -120,15 +120,14 @@ def test_run_failure_is_a_run_error_with_status_code() -> None:
     proc = StubProcess([SidecarCommandError("provider returned status 429: slow down")])
     with pytest.raises(SidecarCommandError, match="429") as info:
         _agent(proc).run("x")
-    assert type(info.value).__name__ == "RunError"
-    assert info.value.status_code == 429  # type: ignore[attr-defined]
+    assert isinstance(info.value, RunError)
+    assert info.value.status_code == 429
 
 
 def test_run_stream_true_is_deprecated_but_streams() -> None:
     proc = StubProcess(["hi"])
-    with pytest.warns(DeprecationWarning, match="stream"):
-        events = list(_agent(proc).run("x", stream=True))  # type: ignore[arg-type, call-overload]
-    assert all(isinstance(e, RunEvent) for e in events)
+    with pytest.raises(TypeError, match="stream"):
+        _agent(proc).run("x", stream=True)  # ty: ignore[unknown-argument]
 
 
 def test_stream_yields_events_then_exposes_output() -> None:

@@ -183,7 +183,7 @@ def test_async_agent_session_and_timeout_payload() -> None:
 
 def test_async_agent_validates_arguments() -> None:
     with pytest.raises(TypeError):
-        AsyncAgent(model="m", provider={"id": "p"}, persist_session=True)  # type: ignore[call-arg]
+        AsyncAgent(model="m", provider={"id": "p"}, persist_session=True)  # ty: ignore[unknown-argument]
     with pytest.raises(ValueError, match="run_timeout"):
         AsyncAgent(model="m", provider={"id": "p"}, run_timeout=0)
 
