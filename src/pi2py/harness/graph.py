@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pi2py.config import ThinkingLevel
+    from pi2py.harness.server import HarnessServer
     from pi2py.model import Provider
 
 __all__ = (
@@ -121,6 +122,13 @@ class RunDeps:
 
     def take_retry(self, node_id: str) -> int | None:
         return self.retry_of.pop(node_id, None)
+
+    def emit(self, event: dict[str, Any]) -> None:
+        """Tell the harness's listener about something that just got recorded."""
+        listener = self.harness.on_event
+        if listener is not None:
+            event = {"run_id": self.run_id, **event}
+            listener(event)
 
 
 class NodeContext[StateT = Any, InputT = Any]:
@@ -240,8 +248,12 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         settings: HarnessSettings | None = None,
         store: RunStore | str | Path | None = None,
         process: ProcessHandle | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
+        """``on_event`` receives a dict for every attempt start/finish and run finish
+        (see :meth:`serve`)."""
         self.name = name
+        self.on_event = on_event
         self.settings = settings or HarnessSettings()
         self.state_type: type[StateT] = state_type or cast("type[StateT]", type(None))
         self.store = (
@@ -350,18 +362,44 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 model=deps.model_overrides.get(node_id, model),
                 parent_attempt_id=deps.take_retry(node_id),
             )
+            deps.emit(
+                {
+                    "type": "attempt_started",
+                    "attempt_id": attempt_id,
+                    "seq": deps.seq,
+                    "node_id": node_id,
+                    "inputs": ctx.inputs,
+                }
+            )
             node_ctx = NodeContext(ctx.state, ctx.inputs, deps, node_id, attempt_id)
             try:
                 out = fn(node_ctx)
                 if inspect.isawaitable(out):
                     out = await out
             except BaseException as e:
-                deps.store.finish_attempt(
-                    attempt_id, status="error", error=f"{type(e).__name__}: {e}"
+                error = f"{type(e).__name__}: {e}"
+                deps.store.finish_attempt(attempt_id, status="error", error=error)
+                deps.emit(
+                    {
+                        "type": "attempt_finished",
+                        "attempt_id": attempt_id,
+                        "node_id": node_id,
+                        "status": "error",
+                        "error": error,
+                    }
                 )
                 raise
-            deps.store.finish_attempt(
-                attempt_id, status="completed", output=out, usage=node_ctx.usage.as_dict()
+            usage = node_ctx.usage.as_dict()
+            deps.store.finish_attempt(attempt_id, status="completed", output=out, usage=usage)
+            deps.emit(
+                {
+                    "type": "attempt_finished",
+                    "attempt_id": attempt_id,
+                    "node_id": node_id,
+                    "status": "completed",
+                    "output": out,
+                    "usage": usage,
+                }
             )
             return out
 
@@ -398,6 +436,15 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         if self._graph is None:
             self._graph = self._builder.build()
         return self._graph
+
+    def serve(self, *, port: int = 0) -> HarnessServer:
+        """Serve the local UI (graph, runs, live node highlight) on ``http://127.0.0.1:<port>``.
+
+        ``with h.serve() as (url, events): …``; ``port=0`` picks a free port.
+        """
+        from pi2py.harness.server import HarnessServer  # the UI server is an optional stop
+
+        return HarnessServer(self, port=port)
 
     def render(self) -> str:
         """Mermaid diagram of the graph."""
@@ -502,9 +549,12 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                     batch = await graph_run.next()
                 output = batch.value
         except BaseException as e:
-            self.store.finish_run(run_id, status="failed", error=f"{type(e).__name__}: {e}")
+            error = f"{type(e).__name__}: {e}"
+            self.store.finish_run(run_id, status="failed", error=error)
+            deps.emit({"type": "run_finished", "status": "failed", "error": error})
             raise
         self.store.finish_run(run_id, status="completed", output=output)
+        deps.emit({"type": "run_finished", "status": "completed", "output": output})
         return RunResult(run_id, "completed", output, self.store.list_attempts(run_id))
 
     # -- querying --------------------------------------------------------------

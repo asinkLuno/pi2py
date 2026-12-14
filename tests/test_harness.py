@@ -48,7 +48,7 @@ class Score(BaseModel):
 
 
 @pytest.fixture
-def h(tmp_path: Path) -> Harness[State, str, None]:
+def h(tmp_path: Path) -> Harness[State, str, str]:
     settings = HarnessSettings(
         model="prov/m",
         providers={"prov": {"apiKey": "k"}, "other": {"apiKey": "k"}},
@@ -56,6 +56,7 @@ def h(tmp_path: Path) -> Harness[State, str, None]:
     return Harness(
         state_type=State,
         output_type=str,
+        input_type=str,
         name="essay",
         store=tmp_path / "runs.db",
         settings=settings,
@@ -229,3 +230,80 @@ def test_settings_resolve_model_from_toml(tmp_path: Path, monkeypatch: pytest.Mo
     assert settings.node("work").model == "cfg/model"
     assert settings.providers["dianxian-note"].api_key == "secret"
     assert HarnessSettings().providers["dianxian-note"].payload()["apiKey"] == "secret"
+
+
+def test_events_report_every_attempt_and_the_run(h: Harness[State, str, str]) -> None:
+    h._process = ScriptedProcess()
+    events: list[dict[str, Any]] = []
+    h.on_event = events.append
+    work = h.ai("work", "do {inputs}")
+
+    fail = {"yes": True}
+
+    @h.step
+    def boom(ctx: NodeContext[State, None]) -> str:
+        if fail["yes"]:
+            raise ValueError("nope")
+        return "fine"
+
+    h.add(h.edge_from(h.start_node).to(boom), h.edge_from(boom).to(work))
+    h.add(h.edge_from(work).to(h.end_node))
+    with pytest.raises(ValueError, match="nope"):
+        h.run(None)
+    fail["yes"] = False
+    h.run(None)
+
+    kinds = [(e["type"], e.get("node_id"), e.get("status")) for e in events]
+    assert kinds == [
+        ("attempt_started", "boom", None),
+        ("attempt_finished", "boom", "error"),
+        ("run_finished", None, "failed"),
+        ("attempt_started", "boom", None),
+        ("attempt_finished", "boom", "completed"),
+        ("attempt_started", "work", None),
+        ("attempt_finished", "work", "completed"),
+        ("run_finished", None, "completed"),
+    ]
+    assert (events[0]["run_id"], events[0]["seq"]) == (1, 1)
+    assert events[0]["attempt_id"]
+    assert events[1]["error"] == "ValueError: nope"
+    assert events[-1]["output"] == "ok"
+
+
+def test_serve_exposes_graph_runs_attempts_and_events(
+    h: Harness[State, str, str], tmp_path: Path
+) -> None:
+    import json
+    import urllib.request
+
+    h._process = ScriptedProcess(lambda p: f"done {p['input']}")
+    work = h.ai("work", "do {inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    h.run("x")
+
+    with h.serve() as (url, events):
+        assert url.startswith("http://127.0.0.1:")
+
+        def get(path: str) -> Any:
+            with urllib.request.urlopen(url + path, timeout=5) as resp:
+                return json.load(resp)
+
+        assert get("/api/graph") == {"name": "essay", "mermaid": h.render()}
+        assert [r["id"] for r in get("/api/runs")] == [1]
+        attempts = get("/api/runs/1/attempts")
+        assert [(a["node_id"], a["status"], a["output"]) for a in attempts] == [
+            ("work", "completed", '"done do x"')
+        ]
+        with pytest.raises(Exception, match="404"):  # urllib raises HTTPError itself
+            get("/api/runs/9/attempts")
+
+        h.run("y")
+        live = [events.get(timeout=5) for _ in range(3)]
+        assert [(e["type"], e.get("node_id")) for e in live] == [
+            ("attempt_started", "work"),
+            ("attempt_finished", "work"),
+            ("run_finished", None),
+        ]
+
+        page = urllib.request.urlopen(url + "/", timeout=5).read()
+        assert b'<div id="root">' in page

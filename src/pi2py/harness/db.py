@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from collections.abc import Generator  # noqa: TC003 — the decorator needs it at runtime
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -32,6 +33,31 @@ DEFAULT_BLOB_THRESHOLD = 1 << 20  # 1 MiB
 
 class StoreError(Exception):
     """A record the caller asked for does not exist."""
+
+
+class _Locked:
+    """A sqlite3 connection whose every call holds one lock, so any thread may use it."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+        self._lock = threading.RLock()
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_db", "_lock"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._db, name, value)
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._db, name)
+        if not callable(attr):
+            return attr
+
+        def locked(*args: Any, **kwargs: Any) -> Any:
+            with self._lock:
+                return attr(*args, **kwargs)
+
+        return locked
 
 
 @dataclass(frozen=True)
@@ -170,7 +196,10 @@ class RunStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.blob_dir = Path(blob_dir) if blob_dir else self.path.with_suffix(".blobs")
         self.blob_threshold = blob_threshold
-        self._db = sqlite3.connect(self.path, isolation_level=None)  # autocommit
+        # autocommit; one connection shared by the run thread and the UI server thread
+        self._db = _Locked(
+            sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        )
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)

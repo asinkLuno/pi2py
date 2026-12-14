@@ -107,6 +107,24 @@ h.read(artifact)            # 读产物内容（小件在库里，大件在 blob
 
 也可以直接用 SQLite：表 `runs`、`attempts`、`artifacts`、`blobs`，字段见 `pi2py.harness.db`。
 
+## 可视化
+
+```python
+srv = h.serve(port=8765)        # 或 with h.serve() as (url, events): …，port=0 取空闲端口
+print(srv.url)                  # 浏览器打开：图 + 当前 run 的节点尝试 + 历史 run
+```
+
+页面把 `h.render()` 的 mermaid 图画出来，运行中的节点高亮为蓝色，完成的为绿色，失败的为红色，沿用的（重跑时复制的尝试）为灰色；右侧是节点尝试（状态、模型、用量、耗时）和运行记录，通过 `/api/events`（SSE）实时刷新。历史 run 也能在页面上切换查看。
+
+页面是 `ui/` 下的 React + Ant Design + mermaid.js 应用，需要先构建一次（构建产物不进仓库，也不进 wheel）：
+
+```bash
+cd ui && yarn && yarn build      # 输出到 src/pi2py/harness/ui/dist
+cd ui && yarn dev                # 开发时热更新，/api 代理到 127.0.0.1:8765
+```
+
+没构建也不影响 Python 侧：`/api/graph`、`/api/runs`、`/api/runs/<id>/attempts`、`/api/events` 照常可用。事件也可以在 Python 里拿：`h.on_event = callback`，回调收到 `attempt_started` / `attempt_finished` / `run_finished` 字典。
+
 ## 限制
 
 - 节点是函数（`fn(ctx)`）；pydantic-graph 的类节点（`BaseNode` 子类）暂不支持。
