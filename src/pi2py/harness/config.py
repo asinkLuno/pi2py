@@ -1,0 +1,103 @@
+"""Harness configuration: global defaults plus per-node overrides.
+
+Values come from (highest first) explicit arguments, ``PI2PY_*`` environment
+variables, ``.env`` and ``pi2py.toml`` in the working directory::
+
+    db_path = "runs.db"
+    model = "dots3-note-prev"
+    provider = "dianxian-note"          # id from providers below, or an inline table
+
+    [nodes.score]
+    model = "gpt-5"
+    thinking_level = "high"
+
+    [providers.dianxian-note]
+    api = "openai-completions"
+    base_url = "https://…"
+    api_key = "${DIANXIAN_API_KEY}"
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+from pydantic_settings.sources import TomlConfigSettingsSource
+
+from pi2py.config import ThinkingLevel  # noqa: TC001 — pydantic resolves it at runtime
+from pi2py.model import ModelRegistry, Provider
+from pi2py.skills import default_skill_dirs
+
+__all__ = ("HarnessSettings", "NodeSettings")
+
+DEFAULT_BLOB_THRESHOLD = 1 << 20
+
+
+class NodeSettings(BaseModel):
+    """Overrides for one node; every field falls back to the harness default."""
+
+    model: str | None = None
+    provider: Provider | None = None
+    instructions: str | list[str] | None = None
+    skills: list[Path] = Field(default_factory=list)
+    thinking_level: ThinkingLevel | None = None
+    run_timeout: float | None = Field(default=None, gt=0)
+    session: bool = False
+
+
+class HarnessSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="PI2PY_",
+        env_file=".env",
+        toml_file="pi2py.toml",
+        extra="ignore",
+        nested_model_default_partial_update=True,
+    )
+
+    db_path: Path = Path("pi2py.db")
+    blob_dir: Path | None = None
+    blob_threshold: int = Field(default=DEFAULT_BLOB_THRESHOLD, ge=0)
+    model: str | None = None
+    provider: Provider | None = None
+    providers: dict[str, Provider] = Field(default_factory=dict)
+    thinking_level: ThinkingLevel | None = None
+    run_timeout: float | None = Field(default=None, gt=0)
+    skills: list[Path] = Field(default_factory=default_skill_dirs)
+    nodes: dict[str, NodeSettings] = Field(default_factory=dict)
+
+    @field_validator("providers", mode="before")
+    @classmethod
+    def _provider_id_from_key(cls, providers: Any) -> Any:
+        """``[providers.acme]`` is the provider's id unless the table says otherwise."""
+        if isinstance(providers, dict):
+            return {
+                key: {**value, "id": value.get("id", key)} if isinstance(value, dict) else value
+                for key, value in providers.items()
+            }
+        return providers
+
+    @classmethod  # pydantic-settings calls it as cls.settings_customise_sources(settings_cls, …)
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # defaults are last so an absent toml file simply changes nothing
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            TomlConfigSettingsSource(settings_cls),
+            file_secret_settings,
+        )
+
+    def node(self, node_id: str) -> NodeSettings:
+        return self.nodes.get(node_id, NodeSettings())
+
+    def registry(self) -> ModelRegistry | None:
+        return ModelRegistry(self.providers) if self.providers else None
