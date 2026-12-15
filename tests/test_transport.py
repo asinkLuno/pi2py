@@ -11,8 +11,8 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
+lazy from collections.abc import Iterator
 
 import pytest
 

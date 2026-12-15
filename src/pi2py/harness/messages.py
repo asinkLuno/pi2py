@@ -7,8 +7,6 @@ minus signatures and provider details — and yields small patch operations
 what the harness stores as the attempt's ``messages`` artifact.
 """
 
-from __future__ import annotations
-
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 

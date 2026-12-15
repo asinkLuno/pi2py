@@ -6,8 +6,6 @@ turn 1 must carry the <available_skills> system block and the read_skill
 tool; the model calls read_skill; turn 2 answers from the tool result.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

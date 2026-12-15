@@ -23,8 +23,6 @@ from any node.
     h.rerun(result.run_id, from_node="draft", set_model={"draft": "other/model"})
 """
 
-from __future__ import annotations
-
 import asyncio
 import inspect
 import json

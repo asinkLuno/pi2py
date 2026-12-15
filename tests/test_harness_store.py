@@ -1,7 +1,5 @@
 """RunStore: runs → attempts, copied lineage, content-addressed artifacts."""
 
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 import pytest

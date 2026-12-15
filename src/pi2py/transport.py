@@ -441,7 +441,7 @@ class PiProcess:
         _LIVE.discard(self)
 
 
-_LIVE: "weakref.WeakSet[PiProcess]" = weakref.WeakSet()
+_LIVE: weakref.WeakSet[PiProcess] = weakref.WeakSet()
 
 
 def _close_at_exit() -> None:

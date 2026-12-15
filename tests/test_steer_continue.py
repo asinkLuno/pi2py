@@ -11,8 +11,6 @@ OpenAI chat-completions SSE endpoint:
   queue until ``continue_()`` drains it into a second model call.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

@@ -1,7 +1,5 @@
 """Harness end to end against a scripted sidecar: recording, failure, rerun, lineage."""
 
-from __future__ import annotations
-
 import json
 import urllib.request
 from pathlib import Path

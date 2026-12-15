@@ -5,8 +5,6 @@ Python transport/agent/render/node/install layers directly or against minimal
 local Node scripts.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

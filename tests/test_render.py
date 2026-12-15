@@ -2,8 +2,8 @@
 
 import io
 
-import pytest
 from rich.console import Console
+lazy import pytest
 
 from pi2py.agent import RunEvent, RunPrinter
 

@@ -9,8 +9,6 @@ The UI bundle is optional: the API works without it and ``GET /`` then explains
 how to build it.
 """
 
-from __future__ import annotations
-
 import json
 import queue
 import threading
@@ -170,7 +168,7 @@ class HarnessServer:
                         event = sub.get(timeout=0.5)
                         self.wfile.write(f"data: {_dumps(event)}\n\n".encode())
                         self.wfile.flush()
-                except (queue.Empty, OSError):
+                except queue.Empty, OSError:
                     pass
                 finally:
                     server.hub.unsubscribe(sub)

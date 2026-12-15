@@ -1,7 +1,5 @@
 """Model layer: typed Provider, ModelRef parsing, and registry resolution."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

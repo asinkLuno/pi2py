@@ -11,9 +11,9 @@ import asyncio
 import os
 import shutil
 import time
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
+lazy from collections.abc import Mapping
+lazy from pathlib import Path
 
 import pytest
 
@@ -25,7 +25,7 @@ from pi2py import (
     RunOutput,
     SidecarTimeout,
 )
-from pi2py.transport import Record
+lazy from pi2py.transport import Record
 
 pytestmark_transport = pytest.mark.skipif(
     shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,

@@ -6,8 +6,6 @@ calls and results on one line each), and a status line with duration and usage
 when it finishes. The text of the message currently streaming is shown live.
 """
 
-from __future__ import annotations
-
 import json
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any

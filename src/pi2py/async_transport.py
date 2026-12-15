@@ -11,8 +11,6 @@ for the protocol rules), driven by an event loop instead of threads:
   sync transport
 """
 
-from __future__ import annotations
-
 import asyncio
 import atexit
 import contextlib

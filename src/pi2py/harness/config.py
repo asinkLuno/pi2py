@@ -17,8 +17,6 @@ variables, ``.env`` and ``pi2py.toml`` in the working directory::
     api_key = "${DIANXIAN_API_KEY}"
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import Any
 

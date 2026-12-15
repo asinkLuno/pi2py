@@ -7,8 +7,6 @@ coroutine or async generator on one event loop, so concurrent ``run`` calls
 interleave instead of blocking on a thread.
 """
 
-from __future__ import annotations
-
 import asyncio
 import time
 from typing import TYPE_CHECKING, Any, Self

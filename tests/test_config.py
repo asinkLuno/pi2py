@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-import pytest
+lazy import pytest
 
 from pi2py import Pi2pyConfig, sidecar_cache_dir
 

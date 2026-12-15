@@ -4,8 +4,8 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterator
 from pathlib import Path
+lazy from collections.abc import Iterator
 
 from pi2py.config import Pi2pyConfig
 
@@ -37,7 +37,7 @@ def _node_version(node: str) -> tuple[int, int, int] | None:
             [node, "--version"], capture_output=True, timeout=10, check=False
         ).stdout.decode("utf-8", errors="replace")
         version = _parse_version(out)
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         version = None
     _checked[node] = version
     return version

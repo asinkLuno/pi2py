@@ -9,8 +9,6 @@ entry (camelCase keys accepted), validates at construction and expands
 ``~/.pi/agent/models.json``.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re

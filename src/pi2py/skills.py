@@ -24,9 +24,9 @@ Discovery rules (per pi):
 
 import re
 import sys
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+lazy from collections.abc import Sequence
 
 _NAME_RE = re.compile(r"^[a-z0-9-]+$")
 _MAX_NAME_LENGTH = 64

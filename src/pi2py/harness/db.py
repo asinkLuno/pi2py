@@ -7,8 +7,6 @@ stored by sha256, so the same bytes are stored once however many attempts
 produced them; large blobs live as files under ``blob_dir``.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import sqlite3

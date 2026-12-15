@@ -6,8 +6,6 @@ TUI. Reasoning streams dim above the live-updating markdown and is dropped
 from the final render.
 """
 
-from __future__ import annotations
-
 from typing import TYPE_CHECKING, Self
 
 from rich.console import Console, Group, RenderableType

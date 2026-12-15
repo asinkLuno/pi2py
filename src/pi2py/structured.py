@@ -6,8 +6,6 @@ or validation is fed back to the model for a retry (:class:`pi2py.Agent`
 owns the retry loop).
 """
 
-from __future__ import annotations
-
 import json
 from typing import Any
 

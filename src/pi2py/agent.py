@@ -7,8 +7,6 @@
 work; ``print_response(input)`` renders the stream with rich.
 """
 
-from __future__ import annotations
-
 import json
 import queue
 import re

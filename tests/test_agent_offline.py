@@ -1,7 +1,5 @@
 """Offline Agent facade tests against a stub process: no sidecar, no network."""
 
-from __future__ import annotations
-
 import json
 from collections.abc import Mapping
 from typing import Any

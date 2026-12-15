@@ -1,7 +1,5 @@
 """Structured output helpers: schema prompt and JSON extraction."""
 
-from __future__ import annotations
-
 import pytest
 from pydantic import BaseModel
 

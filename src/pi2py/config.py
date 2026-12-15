@@ -4,8 +4,6 @@ Runtime knobs come from ``PI2PY_*`` env vars (:class:`Pi2pyConfig`); the
 thinking-level whitelist shared by the facades lives here too.
 """
 
-from __future__ import annotations
-
 from pathlib import Path  # noqa: TC003 - pydantic needs it at runtime
 from typing import Literal, get_args
 
