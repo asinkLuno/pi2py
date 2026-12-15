@@ -2,7 +2,7 @@
 __pycache__/
 *.py[oc]
 build/
-dist/
+/dist/  # 只忽略根目录的 Python 构建产物，harness UI 的 src/.../ui/dist 要提交
 wheels/
 *.egg-info
 .pytest_cache/
