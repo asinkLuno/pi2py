@@ -4,6 +4,7 @@ Every node's inputs, state, output, model and usage land in ``harness-demo.db``;
 the second half replays only the last node and shows the lineage.
 """
 
+import asyncio
 from pathlib import Path
 
 from _provider import MODEL, PROVIDER
@@ -18,9 +19,9 @@ class State(BaseModel):
     topic: str = ""
 
 
-def main() -> None:
+async def main() -> None:
     settings = HarnessSettings(db_path=DB, provider=PROVIDER)
-    with Harness(state_type=State, output_type=str, name="demo", settings=settings) as h:
+    async with Harness(state_type=State, output_type=str, name="demo", settings=settings) as h:
 
         @h.step
         def collect(ctx: NodeContext[State]) -> str:
@@ -39,17 +40,17 @@ def main() -> None:
             h.edge_from(polish).to(h.end_node),
         )
 
-        first = h.run(state=State(topic="graph databases"))
+        first = await h.run(state=State(topic="graph databases"))
         print("run", first.run_id, "->", first.output)
         for a in h.attempts(first.run_id):
             print(f"  #{a.seq} {a.node_id:<8} {a.status:<9} usage={a.usage}")
 
         # A child run that reuses collect and draft, then redoes polish on the recorded state.
-        second = h.rerun(first.run_id, from_node="polish", set_model={"polish": MODEL})
+        second = await h.rerun(first.run_id, from_node="polish", set_model={"polish": MODEL})
         print("rerun", second.run_id, "->", second.output)
         for a in h.lineage(second.run_id):
             print(f"  #{a.seq} {a.node_id:<8} {a.status:<9} run={a.run_id}")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

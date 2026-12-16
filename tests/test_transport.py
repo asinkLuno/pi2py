@@ -1,28 +1,17 @@
-"""Transport-layer tests for the M1 JSONL protocol client.
+"""Transport tests against the real sidecar: request roundtrip, timeout abort,
+concurrency, event forwarding, process lifetime, and the per-loop shared process."""
 
-The session-scoped ``sidecar_env`` fixture (conftest.py) points
-PI2PY_SIDECAR_DIR at a temp dir, so the first test exercises the full
-first-run path (copy sidecar files + npm ci + spawn). Subsequent processes
-reuse the install.
-"""
-
+import asyncio
 import os
-import re
 import shutil
-import threading
 import time
-from pathlib import Path
-lazy from collections.abc import Iterator
+from typing import Any
+lazy from collections.abc import Callable
 
 import pytest
 
-from pi2py import (
-    NodeNotFoundError,
-    PiProcess,
-    PiProcessError,
-    SidecarCommandError,
-    find_node,
-)
+from pi2py import PiProcess, SidecarTimeout
+from pi2py.transport import _kill_at_exit, shared_process
 
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
@@ -30,157 +19,95 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def proc() -> Iterator[tuple[PiProcess, list[dict]]]:
-    events: list[dict] = []
-    process = PiProcess(on_event=events.append)
-    process.start()
-    yield process, events
-    process.close()
-
-
-def test_find_node() -> None:
-    node = find_node()
-    assert Path(node).is_file()
-
-
-def test_ready_handshake(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    assert process.alive
-    assert re.fullmatch(r"v\d+\.\d+\.\d+\S*", process.node_version or "")
-
-
-def test_ping(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    data = process.request("ping")
-    assert data["pong"] is True
-    assert data["node"] == process.node_version
-
-
-def test_echo_roundtrip(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    data = process.request("echo", {"payload": {"a": [1, 2, 3], "s": "汉字\nline"}})
-    assert data["echo"] == {"a": [1, 2, 3], "s": "汉字\nline"}
-
-
-def test_selfcheck_loads_pi_packages(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    data = process.request("selfcheck", timeout=60)
-    assert data["agentCoreLoaded"] is True
-    assert data["piAiLoaded"] is True
-
-
-def test_unknown_command(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    with pytest.raises(SidecarCommandError, match="unknown command"):
-        process.request("definitely-not-a-command")
-
-
-def test_event_dispatch(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, events = proc
-    data = process.request("emit-test-event", {"n": 7})
-    assert data["emitted"] is True
-    # the sidecar sends the event record before the response, so by the time
-    # request() returns the reader thread has already dispatched it
-    assert len(events) == 1
-    assert events[0]["type"] == "event"
-    assert events[0]["kind"] == "test"
-    assert events[0]["n"] == 7
-
-
-def test_request_scoped_events_route_by_id(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, global_events = proc
-    scoped: list[dict] = []
-    data = process.request("emit-test-event", {"n": 3}, on_event=scoped.append)
-    assert data["emitted"] is True
-    assert len(scoped) == 1
-    assert scoped[0]["n"] == 3
-    # records routed to a request do not reach the global handler
-    assert global_events == []
-
-
-def test_concurrent_requests_correlate_by_id(
-    proc: tuple[PiProcess, list[dict]],
+@pytest.mark.parametrize(
+    ("command", "payload", "check"),
+    [
+        ("ping", {}, lambda d: d["pong"] is True),
+        ("echo", {"payload": {"a": [1, 2, 3]}}, lambda d: d["echo"] == {"a": [1, 2, 3]}),
+        ("sleep", {"ms": 30}, lambda d: d["slept"] == 30),
+    ],
+)
+async def test_roundtrip(
+    command: str,
+    payload: dict[str, Any],
+    check: Callable[[dict[str, Any]], bool],
 ) -> None:
-    process, _ = proc
-    results: dict[int, object] = {}
-    errors: list[BaseException] = []
-
-    def worker(i: int) -> None:
-        try:
-            data = process.request("echo", {"payload": i})
-            results[i] = data["echo"]
-        except BaseException as exc:  # noqa: BLE001 — collected and asserted below
-            errors.append(exc)
-
-    threads = [threading.Thread(target=worker, args=(i,)) for i in range(24)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=30)
-
-    assert errors == []
-    assert results == {i: i for i in range(24)}
+    async with PiProcess() as process:
+        assert check(await process.request(command, payload))
 
 
-def test_on_record_taps_both_directions() -> None:
-    seen: list[tuple[str, dict]] = []
-    with PiProcess(on_record=lambda d, r: seen.append((d, r))) as process:
-        assert process.request("echo", {"payload": 1})["echo"] == 1
-    # rx taps land before dispatch, so everything is in by the time run() returns
-    assert seen[0][0] == "rx"
-    assert seen[0][1]["type"] == "ready"
-    assert ("tx", {"id": "0", "type": "echo", "payload": 1}) in seen
-    assert any(d == "rx" and r.get("type") == "response" and r.get("id") == "0" for d, r in seen)
+async def test_timeout_recovers() -> None:
+    """A timed-out sleep is aborted out-of-band; the protocol survives."""
+    async with PiProcess() as process:
+        with pytest.raises(SidecarTimeout):
+            await process.request("sleep", {"ms": 4000}, timeout=0.5)
+        # the abort must not poison later requests on the same process
+        assert (await process.request("ping"))["pong"] is True
 
 
-def test_on_record_raising_is_contained() -> None:
-    def boom(direction: str, record: dict) -> None:
-        raise RuntimeError("boom")
+async def test_concurrent_sleeps() -> None:
+    async with PiProcess() as process:
+        started = time.monotonic()
+        await asyncio.gather(*(process.request("sleep", {"ms": 400}) for _ in range(3)))
+        elapsed = time.monotonic() - started
+        # 3×400ms serial would be ~1.2s; concurrent should stay well under
+        assert elapsed < 1.0, f"concurrent sleeps took {elapsed:.2f}s"
 
-    with PiProcess(on_record=boom) as process:
-        assert process.request("ping")["pong"] is True
-    assert "on_record raised" in process.stderr_tail
+
+async def test_event_forwarding() -> None:
+    events: list[dict[str, Any]] = []
+    async with PiProcess(on_event=events.append) as process:
+        data = await process.request("emit-test-event", {"n": 7})
+        assert data["emitted"] is True
+        assert events[0]["n"] == 7
 
 
-def test_graceful_shutdown(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    process.request("ping")
-    process.close()
-    assert process.exit_code == 0
+async def test_close_kills_process() -> None:
+    process = PiProcess()
+    await process.start()
+    assert process.alive
+    await process.close()
     assert not process.alive
-    # close is idempotent
-    process.close()
 
 
-def test_crash_detection_and_stderr_tail(proc: tuple[PiProcess, list[dict]]) -> None:
-    process, _ = proc
-    dying = process.request("die", {"code": 3})
-    assert dying["dying"] is True
-    # die exits on a short timer; wait for the reader thread to observe EOF
-    deadline = time.monotonic() + 2.0
-    while process.alive and time.monotonic() < deadline:
-        time.sleep(0.01)
+def test_shared_process_is_one_per_loop_and_replaces_a_dead_one() -> None:
+    async def main() -> PiProcess:
+        first = await shared_process()
+        assert await shared_process() is first
+        first.kill_hard()
+        revived = await shared_process()
+        assert revived is not first
+        assert revived.alive
+        return revived
+
+    revived = asyncio.run(main())
+    assert not revived.alive  # the loop's shutdown took its sidecar with it
+
+    async def main2() -> PiProcess:
+        return await shared_process()
+
+    fresh = asyncio.run(main2())
+    assert fresh is not revived
+
+
+def test_atexit_hook_kills_live_processes() -> None:
+    process = PiProcess()
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(process.start())
+    loop.close()  # not asyncio.run: no task cancellation, the sidecar stays up
+    assert process.alive
+    assert process._proc is not None
+    pid = process._proc.pid
+
+    _kill_at_exit()
+
     assert not process.alive
-    with pytest.raises(PiProcessError):
-        process.request("ping")
-    assert process.exit_code == 3
-    assert "die command received" in process.stderr_tail
-
-
-def test_context_manager() -> None:
-    with PiProcess() as process:
-        assert process.request("ping")["pong"] is True
-    assert not process.alive
-    assert process.exit_code == 0
-
-
-def test_request_before_start() -> None:
-    with pytest.raises(PiProcessError, match="not started"):
-        PiProcess().request("ping")
-
-
-def test_node_not_found_error_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PI2PY_NODE", "/nonexistent/node")
-    with pytest.raises(NodeNotFoundError, match="PI2PY_NODE"):
-        find_node()
+    # unreaped until exit, so the best proof is that it is a zombie
+    # SIGKILL takes a moment to land
+    for _ in range(200):
+        with open(f"/proc/{pid}/stat") as f:
+            if f.read().split(")")[1].split()[0] == "Z":
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(f"sidecar {pid} still running")

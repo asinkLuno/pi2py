@@ -242,7 +242,7 @@ def test_agent_without_skills_sends_no_skills_field(tmp_path: Path) -> None:
 # --- prompt(skill=...): forced injection for one turn --------------------------------
 
 
-def test_skill_argument_injects_for_one_prompt_only(
+async def test_skill_argument_injects_for_one_prompt_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "SKILL.md").write_text("---\nname: s\n---\n\nSkill body.", encoding="utf-8")
@@ -251,17 +251,19 @@ def test_skill_argument_injects_for_one_prompt_only(
     captured: list[dict] = []
 
     class FakeProcess:
-        def request(self, command: str, payload: dict, *, timeout: float | None = None) -> dict:
+        async def request(
+            self, command: str, payload: dict, *, timeout: float | None = None  # noqa: ASYNC109
+        ) -> dict:
             captured.append(payload)
             return {"content": "ok"}
 
     monkeypatch.setattr(agent, "_process", FakeProcess())
 
-    assert agent.prompt("the args", skill=tmp_path).content == "ok"
+    assert (await agent.prompt("the args", skill=tmp_path)).content == "ok"
     assert captured[0]["instructions"] == "Base.\n\nSkill body."
     assert captured[0]["input"] == "the args"
 
-    agent.prompt("next question")  # a plain prompt is unaffected
+    await agent.prompt("next question")  # a plain prompt is unaffected
     assert captured[1]["instructions"] == "Base."
 
 
@@ -344,7 +346,7 @@ class _FakeOpenAI:
 
 
 @needs_node
-def test_native_skills_end_to_end(tmp_path: Path) -> None:
+async def test_native_skills_end_to_end(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skills"
     skill_dir.mkdir()
     _skill_md(
@@ -382,7 +384,7 @@ def test_native_skills_end_to_end(tmp_path: Path) -> None:
             instructions="Be terse.",
             skills=[skill_dir],
         )
-        out = agent.prompt("polish this text")
+        out = await agent.prompt("polish this text")
         assert out.content == "skill body loaded"
     finally:
         server.shutdown()

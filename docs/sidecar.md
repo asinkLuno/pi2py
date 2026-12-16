@@ -3,7 +3,7 @@
 pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2py 不做移植，而是随 wheel 自带一个 **Node sidecar** 脚本，Python 侧通过 stdio 上的 JSONL 协议驱动它。这样：
 
 - pi 的能力（agent 循环、模型接入、未来的工具/steer）始终跟随上游，零转译成本；
-- Python 侧同时提供同步 `Agent` 和 asyncio `AsyncAgent`；真正的 agent 循环与工具执行隔离在 Node sidecar 子进程里；
+- Python 侧是一个 asyncio 门面 `Agent`；真正的 agent 循环与工具执行隔离在 Node sidecar 子进程里；
 - 一个 sidecar 进程可承载多个 agent / 会话，按 session 链调度并发；崩溃被限制在进程边界内。
 
 ## 组件总览
@@ -14,10 +14,8 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 | 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.9.1` / `pi-ai@1.9.1` 的依赖树 |
 | Node 发现 | `pi2py/_node.py` | 找到 ≥ 22.19.0 的 Node 运行时 |
 | 首次安装 | `pi2py/_install.py` | 拷贝 sidecar 到用户缓存并 `npm ci` |
-| 传输层（线程） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端（事件按请求 id 路由） |
-| 传输层（asyncio） | `pi2py/async_transport.py` (`AsyncPiProcess`) | 同协议的 asyncio 版：一个事件循环驱动 reader/stderr 任务，`await request(...)` |
-| 门面（同步） | `pi2py/agent.py` (`Agent`) | 一段对话的门面：`prompt()` / `stream()` / `steer()`，翻译成 `agent.run` 等命令 |
-| 门面（asyncio） | `pi2py/async_agent.py` (`AsyncAgent`) | 同构异步门面：`prompt()` / `steer()` / `continue_run()` / `reset()` 是协程，`stream()` 返回 `AsyncEventStream`（异步迭代器） |
+| 传输层（asyncio） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端：事件循环驱动 reader/stderr 任务，事件按请求 id 路由到 Future，`await request(...)` |
+| 门面（asyncio） | `pi2py/agent.py` (`Agent`) | 一段对话的门面：`prompt()` / `stream()` / `steer()` 是协程 / 异步迭代器，翻译成 `agent.run` 等命令 |
 | 渲染 | `pi2py/render.py` (`RunPrinter`) | rich 渲染流式 AgentEvent（`EventStream.print()` 的引擎） |
 
 ## 启动：找 Node → 装依赖 → 握手
@@ -88,9 +86,9 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant T as 调用线程
+    participant T as 调用方协程
     participant P as PiProcess
-    participant R as reader 线程
+    participant R as reader 任务
     participant S as sidecar.mjs
     participant A as pi Agent (Node)
 
@@ -101,8 +99,8 @@ sequenceDiagram
     S->>A: 懒加载 pi → 按 api 选 factory（openai-completions / anthropic-messages / openai-responses）<br>createProvider + createModels → new Agent(重放 payload.messages) → prompt(input) → waitForIdle()
     A-->>S: runResult：content + messages（不含 system）+ newMessages（本轮新增）
     S-->>R: {"type":"response","id":"7","success":true,"data":{...}}
-    R->>R: 按 id 取出 pending，填 result，event.set()
-    R-->>T: 唤醒阻塞中的 request()
+    R->>R: 按 id 取出 pending，set_result
+    R-->>T: 唤醒 await 中的 request()
     T->>T: 组装 Reply(content, usage, messages)，并存为 agent.messages
 ```
 
@@ -111,13 +109,13 @@ sequenceDiagram
 - pi 包在 sidecar 里**懒加载**——`ping` 启动时很轻，首次 `agent.run` 才 import。
 - provider 装配照搬 models.json 自定义条目：按 `api` 选择 `openai-completions` / `anthropic-messages` / `openai-responses` 的 API factory，`compat` 原样透传给每个模型；`sessionHeader` 指定的 header 会带上本次会话 id。
 - 命令内的异常（provider 配置错误、网络、模型报错）被 sidecar 捕获，变成 `success:false` 的响应——命令失败不会杀进程；只有 uncaughtException / unhandledRejection 才发 `fatal` 并退出。
-- **不同 session 并发，同一 session 串行**。不传 `process` 的同步 `Agent` 共用进程级的一个 sidecar（`pi2py.transport.shared_process()`，首次使用时启动，解释器退出时关闭）；`AsyncAgent` 每个事件循环共用一个 `AsyncPiProcess`（`shared_async_process()`），随事件循环结束而关闭。
+- **不同 session 并发，同一 session 串行**。不传 `process` 的 `Agent` 每个事件循环共用一个 `PiProcess`（`pi2py.transport.shared_process()`，首次使用时启动，随事件循环关闭而关闭）。
 
 ### 流式运行：`agent.run` + `stream: true`
 
 请求带 `stream: true` 时，sidecar 给 pi 的 `Agent` 挂一个 `subscribe` 监听器，把每个 AgentEvent 转成 `event` 记录（带 `kind:"agent"`、回显请求 id）发给 Python，**最后才发 response**。`message_update` 事件只转发 delta（事件自带的 partial 是「到目前为止的完整消息」，整条转发是 O(n²) 字节）；`message_end` 会带回完整消息，状态在消息边界自然对齐。
 
-Python 侧 `Agent.stream(input)` 返回 `EventStream`：后台线程阻塞在 `request(..., on_event=...)` 上，reader 线程按 id 把事件塞进队列，生成器从队列里逐个 `yield AgentEvent`；response 到达后队列放入哨兵，生成器结束（命令失败则在 drain 完事件后抛出）。`EventStream.print()` 就是消费同一个流，用 `render.py` 的 `RunPrinter`（rich）渲染：dim 思考流 + Live markdown，思考不落最终输出（`AsyncAgent` 的 `AsyncEventStream` 提供异步迭代与协程版 `drain()` / `print()`）。
+Python 侧 `agent.stream(input)` 返回 `EventStream`（异步迭代器）：内部先 `await request(..., on_event=...)` 拿到流对象，再逐个取出按请求 id 路由过来的 `AgentEvent`；response 到达后流结束（命令失败则在 drain 完事件后抛出）。`await stream.print()` 就是消费同一个流，用 `render.py` 的 `RunPrinter`（rich）渲染：dim 思考流 + Live markdown，思考不落最终输出。
 
 ```mermaid
 sequenceDiagram
@@ -167,11 +165,11 @@ sequenceDiagram
 
 工程细节：
 
-- **优雅退出**：`close()` 关 stdin（sidecar 自行退出），等 5s，不行就 `terminate()`，再 2s 后 `kill()`。幂等，可重复调用。
-- **退出兜底**：所有活着的 `PiProcess` 注册在一个 `weakref.WeakSet` 里，`atexit` 钩子在解释器退出时逐个 `close()`，避免留下孤儿 Node 进程。
-- **崩溃检测**：stdout 流 EOF（reader 线程退出）即判定死亡，所有在途请求立刻收到 `PiProcessError`，错误信息带上退出码和 stderr 末尾若干行——通常是定位问题的关键。
+- **优雅退出**：`await close()` 关 stdin（sidecar 自行退出），等 5s，不行就 `terminate()`，再 2s 后 `kill()`。幂等，可重复调用。
+- **退出兜底**：所有活着的 `PiProcess` 注册在一个 `weakref.WeakSet` 里，`atexit` 钩子在解释器退出时直接 `kill()` 掉仍存活的进程，避免留下孤儿 Node 进程。
+- **崩溃检测**：stdout 流 EOF（reader 任务结束）即判定死亡，所有在途请求立刻收到 `PiProcessError`，错误信息带上退出码和 stderr 末尾若干行——通常是定位问题的关键。
 - **stderr 环形缓冲**：sidecar 的诊断输出保存在最近 200 行的环形缓冲里，不刷屏但出错时拿得到。
-- `PiProcess` / `AsyncPiProcess` 本身是上下文管理器，退出时关闭自己；共享进程由 `shared_process()` / `shared_async_process()` 管理（异步进程随事件循环结束而关闭，进程级共享进程在解释器退出时由 `atexit` 回收）。
+- `PiProcess` 绑定创建它的那个事件循环，可用 `async with` 自动 `await close()`；共享进程由 `shared_process()` 管理，随事件循环结束而关闭。
 
 ## 错误类型速查
 

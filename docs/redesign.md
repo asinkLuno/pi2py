@@ -7,9 +7,9 @@
 ```mermaid
 flowchart TB
     L4["L4 harness：图编排 · 记录 · 重跑 · 血缘 · UI<br/>pi2py.harness"]
-    L3["L3 agent：Agent / AsyncAgent / Reply / 结构化输出<br/>pi2py.agent, pi2py.async_agent"]
+    L3["L3 agent：Agent / Reply / 结构化输出<br/>pi2py.agent"]
     L2["L2 model：Provider / ModelRef / ModelRegistry<br/>pi2py.model"]
-    L1["L1 transport：PiProcess / AsyncPiProcess / 进程复用<br/>pi2py.transport, pi2py.async_transport"]
+    L1["L1 transport：PiProcess（asyncio）/ 进程复用<br/>pi2py.transport"]
     L0["L0 sidecar：Node 子进程，JSONL 协议<br/>src/pi2py/node/sidecar.mjs"]
     L4 --> L3 --> L2 --> L1 --> L0
 ```
@@ -43,23 +43,24 @@ class ModelRegistry:
 - `ModelRegistry` 按 `provider/model` 或裸 `model` 解析模型；裸名匹配多个 provider 时抛 `ModelResolutionError`。
 - `Agent` 的 provider 来源：内联 `provider=...` 优先；否则用传入的 `registry`，再否则用 `settings.providers`（若有），最后回退到 pi 的 `models.json`。
 
-## 2. Agent 门面（`pi2py.agent` / `pi2py.async_agent`）
+## 2. Agent 门面（`pi2py.agent`，asyncio）
 
 ```python
 agent = Agent(model="provider/model", instructions="...", skills=[...], mcp_servers=[...])
 
-reply = agent.prompt("…")                       # Reply
-events = agent.stream("…")                      # EventStream，迭代 AgentEvent
-agent.steer("换个角度")
-agent.continue_run()
-agent.reset()
+reply = await agent.prompt("…")                  # Reply
+async for event in agent.stream("…"):            # EventStream，异步迭代 AgentEvent
+    ...
+await agent.steer("换个角度")
+await agent.continue_run()
+await agent.reset()
 ```
 
 - `Agent` 对象就是一段对话：`agent.messages` 保存完整对话，每次 `agent.run` 都把完整 `messages` 发给 sidecar，回复再带回并更新本地对话。没有 `Session` / `persist_session`。
 - 结构化输出（`prompt(..., output_schema=Model)`）：把 JSON Schema 写进 system prompt，Python 侧解析并做 pydantic 校验；失败则把校验错误作为下一轮发回模型重试，最多 `structured_retries` 次（默认 2），仍失败抛 `StructuredOutputError`。
 - `skill=...` 只把指定 SKILL.md 的正文追加到这一轮 instructions；`skills=` 在构造时解析并随每次 `agent.run` 发送。
-- 同步与异步共用 `_AgentCore`（构造校验、payload、对话、结构化重试）；`AsyncAgent` 的 `prompt()` / `steer()` / `continue_run()` / `reset()` 是协程，`stream()` 返回 `AsyncEventStream`。
-- 不传 `process` 时：同步 `Agent` 共用进程级 `shared_process()`；`AsyncAgent` 每个运行中的事件循环共用一个 `shared_async_process()`。`Agent` 本身不是上下文管理器；`PiProcess` / `AsyncPiProcess` 才是。
+- 所有调用都是协程：`prompt()` / `steer()` / `continue_run()` / `reset()` 需要 `await`，`stream()` 返回异步迭代器 `EventStream`。只提供这一套 asyncio 门面，不再维护同步版本——sidecar 是子进程、下游 harness 也是 asyncio，同步门面只会多一层线程 + 事件循环桥接。
+- 不传 `process` 时：每个运行中的事件循环共用一个 `shared_process()`，随事件循环关闭而关闭。`Agent` 本身不是上下文管理器；`PiProcess` 才是（`async with`）。
 
 ## 3. Sidecar 与传输
 
@@ -109,10 +110,10 @@ result = h.run()
 - 节点只支持函数形态：`@h.step` 装饰 `fn(ctx)`，或 `h.ai(node_id, prompt, ...)`；pydantic-graph 的类节点（`BaseNode` 子类）暂不支持。
 - `h.ai` 默认返回文本，`output=Model` 时返回校验后的 pydantic 实例。prompt 支持 `{state.x}` / `{inputs}` 占位符，也可以是接收 `NodeContext` 的函数。
 - 连线使用 `h.edge_from(...).to(...)`、`h.match(type)`、`h.start_node` / `h.end_node`、`h.node(id)`。
-- `NodeContext`：`state`、`inputs`、`run_id`、`attempt_id`、`usage`、`artifact()`、`emit()`、`ask()` / `aask()`。`ask` 支持 `model`、`output`、`provider`、`instructions`、`thinking_level`、`skills`、`session`；配置优先级为 调用处 > `[nodes.<id>]` > 全局默认，缺模型时抛 `HarnessError`。
+- `NodeContext`：`state`、`inputs`、`run_id`、`attempt_id`、`usage`、`artifact()`、`emit()`、`ask()`（协程）。`ask` 支持 `model`、`output`、`provider`、`instructions`、`thinking_level`、`skills`、`session`；配置优先级为 调用处 > `[nodes.<id>]` > 全局默认，缺模型时抛 `HarnessError`。
 - `session=True` 按 `(run_id, node_id)` 复用 `Agent`，只在同一个 run 内共享多轮上下文；rerun 产生新 `run_id`，会新建会话。
-- `h.run()` 同步执行（内部 `asyncio.run`），`h.arun()` 异步；`h.rerun()` 原地重试失败节点或从指定节点创建子 run；`h.serve()` 起本地 UI；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
-- 同一 harness 的节点共享一个 sidecar 进程，`h.close()` 关闭该进程与存储。
+- `h.run()` / `h.rerun()` 是协程；`h.rerun()` 原地重试失败节点或从指定节点创建子 run；`h.serve()` 起本地 UI；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
+- 同一 harness 的节点共享一个 sidecar 进程，`await h.aclose()` 关闭该进程与存储。
 
 ## 6. 配置（`pi2py.harness.config`）
 

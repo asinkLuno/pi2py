@@ -1,21 +1,27 @@
 # Agent 用法
 
-`Agent` 对象就是一段对话：`prompt()` 发一轮、拿到回复，并把对话记住，下一轮自动带上。`AsyncAgent` 是同构的 asyncio 版本——构造参数相同，`prompt()` / `steer()` / `continue_run()` / `reset()` 变成协程，`stream()` 返回异步迭代器 `AsyncEventStream`。两者都把调用翻译成 sidecar 的 `agent.run` / `agent.steer` / `agent.continue` / `session.clear` 命令（见 [Sidecar 机制](sidecar.md)）。
+`Agent` 对象就是一段对话：`await prompt()` 发一轮、拿到回复，并把对话记住，下一轮自动带上。所有调用都是协程（`prompt()` / `steer()` / `continue_run()` / `reset()`），`stream()` 返回异步迭代器 `EventStream`。调用被翻译成 sidecar 的 `agent.run` / `agent.steer` / `agent.continue` / `session.clear` 命令（见 [Sidecar 机制](sidecar.md)）。
 
 ```python
-from pi2py import Agent, AsyncAgent
+import asyncio
+
+from pi2py import Agent
 
 agent = Agent(model="provider/model", instructions="…", ...)
-agent.prompt("记住：我喜欢蓝色")
-reply = agent.prompt("我最喜欢什么颜色？")   # 记得上一轮
 
-async_agent = AsyncAgent(model="provider/model")
-reply = await async_agent.prompt("你好")
-async for event in async_agent.stream("你好"):
-    print(event.delta, end="", flush=True)
+
+async def main() -> None:
+    await agent.prompt("记住：我喜欢蓝色")
+    reply = await agent.prompt("我最喜欢什么颜色？")   # 记得上一轮
+
+    async for event in agent.stream("你好"):
+        print(event.delta, end="", flush=True)
+
+
+asyncio.run(main())
 ```
 
-不传 `process` 的同步 `Agent` 共用进程级的一个 sidecar，首次使用时启动、解释器退出时关闭；`AsyncAgent` 每个运行中的事件循环共用一个 sidecar，随事件循环关闭而结束。无需手动管理。
+不传 `process` 的 `Agent` 每个运行中的事件循环共用一个 sidecar，首次使用时启动、随事件循环关闭而结束。无需手动管理。
 
 ## 指定模型
 
@@ -32,14 +38,14 @@ async for event in async_agent.stream("你好"):
 ## 三种调用方式
 
 ```python
-reply = agent.prompt("你好")  # 跑完返回 Reply
-for event in agent.stream("你好"):
+reply = await agent.prompt("你好")  # 跑完返回 Reply
+async for event in agent.stream("你好"):
     ...  # 边跑边产出 AgentEvent
-agent.stream("你好").print()  # rich 渲染到终端：思考置灰、正文按 markdown 实时刷新
+await agent.stream("你好").print()  # rich 渲染到终端：思考置灰、正文按 markdown 实时刷新
 ```
 
 - `Reply`：`content`（最后的 assistant 文本）、`usage`（本轮的输入 / 输出 / 缓存 / 推理 token 与费用，`usage.as_dict()`）、`messages`（到本轮为止的完整对话，不含 system）、`new_messages`（本轮新增）、`elapsed_ms`、`events`（仅 stream）、`structured_output`。
-- `EventStream` 是 `AgentEvent` 的迭代器；迭代结束后 `.output` 就是 `Reply`，`.drain()` 丢弃剩余事件直接拿结果，`.print()` 边渲染边拿结果（`AsyncAgent` 的 `AsyncEventStream` 对应方法为协程）。即使提前退出循环，sidecar 那边的这一轮仍会跑完，`agent.messages` 照常更新。
+- `EventStream` 是 `AgentEvent` 的异步迭代器；迭代结束后 `.output` 就是 `Reply`，`await stream.drain()` 丢弃剩余事件直接拿结果，`await stream.print()` 边渲染边拿结果。即使提前退出循环，sidecar 那边的这一轮仍会跑完，`agent.messages` 照常更新。
 - `AgentEvent`：`type`（pi-agent-core 的事件名，如 `message_update`、`message_end`、工具调用）和 `raw`（原始事件），便捷属性 `.delta`（正文增量）、`.thinking_delta`（思考增量）、`.message`（`message_end` 时的完整消息）、`.content`。
 - sidecar 拒绝运行、模型 / provider 报错，或 `run_timeout` 到期被 sidecar 看门狗中止，抛 `AgentError`（`status_code` 带上 provider 的 HTTP 状态码，若有）。
 
@@ -47,19 +53,17 @@ agent.stream("你好").print()  # rich 渲染到终端：思考置灰、正文�
 
 对话归 Python 侧的 agent 所有：`agent.messages` 是完整对话，每次请求原样发给 sidecar，回复再原样带回来。想开新话题就 `agent.reset()`（清空本地对话，也丢掉 sidecar 里对应的 agent），或者直接新建一个 `Agent`。
 
-对话进行中可以从另一个线程插话：
+对话进行中可以插话：
 
 ```python
-import threading
+async def main() -> None:
+    task = asyncio.create_task(agent.prompt("写一篇长文"))
+    await agent.steer("顺便注意性能")  # 不打断当前这一轮，下一次模型请求时生效
+    await agent.steer("改完再解释一下", follow_up=True)  # 排队，等这一轮结束再投递
+    await task
 
-thread = threading.Thread(target=lambda: agent.prompt("写一篇长文"))
-thread.start()
-agent.steer("顺便注意性能")  # 不打断当前这一轮，下一次模型请求时生效
-agent.steer("改完再解释一下", follow_up=True)  # 排队，等这一轮结束再投递
-thread.join()
-
-agent.continue_run()  # 不加新输入，让 agent 再跑一轮：
-# 投递排队的 follow-up，或从被打断的消息续生成
+    await agent.continue_run()  # 不加新输入，让 agent 再跑一轮：
+    # 投递排队的 follow-up，或从被打断的消息续生成
 ```
 
 同一 agent 的请求在 sidecar 里串行执行；不同 agent 在同一个 sidecar 里并发。
@@ -75,7 +79,7 @@ class Summary(BaseModel):
     points: list[str]
 
 
-reply = agent.prompt("总结这段文字", output_schema=Summary)
+reply = await agent.prompt("总结这段文字", output_schema=Summary)
 reply.structured_output.title
 ```
 
@@ -92,7 +96,7 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `skills` / `include_default_skills` | [Skills](skills.md) |
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
-| `process` | 指定一个已启动的 `PiProcess` / `AsyncPiProcess`；不传则用共享的那个（同步 `Agent` 进程级、`AsyncAgent` 每事件循环一个） |
+| `process` | 指定一个已启动的 `PiProcess`（同样绑定当前事件循环）；不传则用共享的那个（每个事件循环一个） |
 
 `prompt(input, skill=...)` 把某个 SKILL.md 的正文强制注入这一轮，之后的对话不受影响（见 [Skills](skills.md)）。
 

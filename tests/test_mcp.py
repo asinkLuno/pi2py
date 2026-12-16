@@ -28,14 +28,14 @@ def test_bad_server_definition_fails_at_construction() -> None:
         McpServer(command="x", url="http://x")  # both
 
 
-def test_unreachable_server_fails_before_model_call() -> None:
+async def test_unreachable_server_fails_before_model_call() -> None:
     agent = Agent(
         model="dots3-note-prev",
         provider=PROVIDER,
         mcp_servers=[McpServer(command="/nonexistent-mcp-server")],
     )
     with pytest.raises(SidecarCommandError):
-        agent.prompt("hi")
+        await agent.prompt("hi")
 
 
 class _FakeOpenAI:
@@ -102,7 +102,7 @@ class _FakeOpenAI:
 
 
 @needs_node
-def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
+async def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
     """The MCP SDK gives every tool call 60 s; a transcription takes minutes.
     ``tool_timeout`` is this server's limit: a call past it comes back to the
     model as an error, and the server still answers the next call."""
@@ -136,7 +136,7 @@ def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
                 McpServer(command=TEST_SERVER.command, args=list(TEST_SERVER.args), tool_timeout=3)
             ],
         )
-        out = agent.prompt("block twice")
+        out = await agent.prompt("block twice")
         elapsed = time.monotonic() - started
     finally:
         server.shutdown()
@@ -152,9 +152,9 @@ def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
     not os.environ.get("PI2PY_TEST_API_KEY"),
     reason="PI2PY_TEST_API_KEY not set for live provider tests",
 )
-def test_model_calls_tool() -> None:
+async def test_model_calls_tool() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
-    result = agent.prompt("Use the add tool to compute 2 + 3. Reply with just the number.")
+    result = await agent.prompt("Use the add tool to compute 2 + 3. Reply with just the number.")
     assert result.content.strip() == "5"
 
 
@@ -162,7 +162,7 @@ def test_model_calls_tool() -> None:
     not os.environ.get("PI2PY_TEST_API_KEY"),
     reason="PI2PY_TEST_API_KEY not set for live provider tests",
 )
-def test_tool_error_is_visible_to_model() -> None:
+async def test_tool_error_is_visible_to_model() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
-    result = agent.prompt("Call the fail tool once, then reply with exactly the text it returned.")
+    result = await agent.prompt("Call the fail tool once, then reply with exactly the text it returned.")
     assert "boom" in result.content.lower()

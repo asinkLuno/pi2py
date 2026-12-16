@@ -12,7 +12,7 @@ agent = Agent(
     skills=["/path/to/skills-dir"],  # 目录或单个 .md 都行
     # include_default_skills=True,       # 额外扫描下面的标准位置
 )
-agent.prompt("帮我检查这个 .weft 文件")  # 模型自己决定 read_skill 加载
+await agent.prompt("帮我检查这个 .weft 文件")  # 模型自己决定 read_skill 加载
 ```
 
 `include_default_skills=True` 追加扫描 pi 的标准位置（存在才扫）：`~/.pi/agent/skills`、`~/.agents/skills`，以及当前目录下的 `.pi/skills`、`.agents/skills`。显式传入的路径优先于默认位置，方便测试与临时覆盖。
@@ -30,7 +30,7 @@ Harness 里由 `[nodes.<id>] skills` 指定每个 AI 节点的 skills（见 [Har
 ## 强制注入单轮
 
 ```python
-agent.prompt("检查这个 .weft 文件", skill="/path/to/SKILL.md")
+await agent.prompt("检查这个 .weft 文件", skill="/path/to/SKILL.md")
 ```
 
 把该 SKILL.md 的正文追加到这一轮的 instructions 后面，只影响这一轮，不需要事先在 `skills=` 里注册。

@@ -24,29 +24,29 @@ pytestmark = [
 ]
 
 
-def test_agent_runs_a_task() -> None:
+async def test_agent_runs_a_task() -> None:
     agent = Agent(
         model="dots3-note-prev",
         provider=PROVIDER,
         instructions=["Answer in Chinese.", "Keep it to one sentence."],
     )
-    result = agent.prompt("用一句话解释什么是 JSONL 协议")
+    result = await agent.prompt("用一句话解释什么是 JSONL 协议")
     assert result.content.strip()
 
 
-def test_agent_bad_model_id_is_a_clean_error() -> None:
+async def test_agent_bad_model_id_is_a_clean_error() -> None:
     agent = Agent(model="no-such-model", provider=PROVIDER)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
-        agent.prompt("hello")
+        await agent.prompt("hello")
 
 
-def test_agent_streams_events() -> None:
+async def test_agent_streams_events() -> None:
     agent = Agent(
         model="dots3-note-prev",
         provider=PROVIDER,
         instructions=["Answer in Chinese.", "Keep it to one sentence."],
     )
-    events = list(agent.stream("用一句话解释什么是 JSONL 协议"))
+    events = [e async for e in agent.stream("用一句话解释什么是 JSONL 协议")]
     types = [e.type for e in events]
     assert types[0] == "agent_start"
     assert types[-1] == "agent_end"
@@ -58,15 +58,15 @@ def test_agent_streams_events() -> None:
     assert final[-1].content.strip() == streamed_text.strip()
 
 
-def test_print_response_renders_to_console() -> None:
+async def test_print_response_renders_to_console() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, instructions=["Answer in Chinese."])
     buf = io.StringIO()
-    reply = agent.stream("用一句话解释什么是 JSONL 协议").print(console=Console(file=buf, width=80))
+    reply = await agent.stream("用一句话解释什么是 JSONL 协议").print(console=Console(file=buf, width=80))
     assert buf.getvalue().strip()
     assert reply.content.strip()
 
 
-def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
+async def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
     agent = Agent(
         model="dots3-note-prev",
         provider=PROVIDER,
@@ -74,7 +74,7 @@ def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
         audit_dir=tmp_path / "logs",
         instructions="Answer briefly.",
     )
-    result = agent.prompt("hi")
+    result = await agent.prompt("hi")
     files = sorted((tmp_path / "logs").glob("t-*.jsonl"))
     assert len(files) == 1
     entry = json.loads(files[0].read_text(encoding="utf-8"))
@@ -84,21 +84,21 @@ def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
     assert entry["usage"]["totalTokens"] > 0
 
 
-def test_audit_log_records_failures(tmp_path: Path) -> None:
+async def test_audit_log_records_failures(tmp_path: Path) -> None:
     agent = Agent(model="no-such-model", provider=PROVIDER, name="bad", audit_dir=tmp_path)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
-        agent.prompt("hello")
-    entry = json.loads(next(tmp_path.glob("bad-*.jsonl")).read_text(encoding="utf-8"))
+        await agent.prompt("hello")
+    entry = json.loads(next(tmp_path.glob("bad-*.jsonl")).read_text(encoding="utf-8"))  # noqa: ASYNC240
     assert "no-such-model" in entry["error"]
     assert "content" not in entry
 
 
-def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
+async def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, name="s", audit_dir=tmp_path)
-    events = list(agent.stream("hi"))
+    events = [e async for e in agent.stream("hi")]
     assert events
     # the audit entry is written before the stream's end sentinel, so it
     # is on disk by the time the generator is exhausted
-    entry = json.loads(next(tmp_path.glob("s-*.jsonl")).read_text(encoding="utf-8"))
+    entry = json.loads(next(tmp_path.glob("s-*.jsonl")).read_text(encoding="utf-8"))  # noqa: ASYNC240
     assert entry["content"].strip()
     assert entry["usage"]["totalTokens"] > 0

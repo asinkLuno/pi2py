@@ -1,7 +1,7 @@
 [project]
 name = "pi2py"
 version = "0.1.0"
-description = "Synchronous Python bridge to pi's agent runtime (@earendil-works/pi-agent-core) via a Node sidecar"
+description = "Asyncio Python bridge to pi's agent runtime (@earendil-works/pi-agent-core) via a Node sidecar"
 readme = "README.md"
 authors = [
     { name = "guozr", email = "guozr1997@hotmail.com" }
@@ -25,6 +25,7 @@ dev = [
     "mdformat>=1.0.0",
     "mutator",
     "pytest>=9.1.1",
+    "pytest-asyncio>=1.0",
     "radon>=6.0.1",
     "ruff>=0.17.1",
     "ty>=0.0.88",
@@ -39,6 +40,9 @@ docs = [
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
 
+[tool.uv]
+constraint-dependencies = ["tree-sitter-language-pack<2"]
+
 [tool.uv.build-backend]
 source-exclude = ["node/node_modules"]
 
@@ -48,6 +52,8 @@ dryer = { git = "https://github.com/unclebob/dryer" }
 mutator = { git = "https://github.com/unclebob/mutator" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

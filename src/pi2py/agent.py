@@ -1,27 +1,28 @@
 """A conversation with a pi agent.
 
-``Agent(model=..., instructions=...)`` is one conversation:
+``Agent(model=..., instructions=...)`` is one conversation, driven by asyncio:
 
-* ``prompt(input) -> Reply`` — one turn, ``.content`` / ``.structured_output``
+* ``await prompt(input) -> Reply`` — one turn, ``.content`` / ``.structured_output``
   / ``.usage``;
 * ``stream(input) -> EventStream`` — the same turn as :class:`AgentEvent`\\ s
-  as pi emits them (``.print()`` renders them live);
-* ``steer(text)`` / ``continue_run()`` — reach into a turn in flight or start
-  the next one without new input;
+  as pi emits them (``async for event in stream``, or ``await stream.print()``
+  to render them live);
+* ``await steer(text)`` / ``await continue_run()`` — reach into a turn in flight
+  or start the next one without new input;
 * ``messages`` — the transcript so far, owned here and replayed to the model
-  on every turn. ``reset()`` starts over.
+  on every turn. ``await reset()`` starts over.
 
-Every agent without an explicit ``process`` shares one sidecar process.
+Every agent without an explicit ``process`` shares one sidecar process per
+event loop.
 """
 
+import asyncio
 import json
-import queue
 import re
 import sys
-import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -196,24 +197,24 @@ def _ame_delta(raw: Mapping[str, object], event_type: str, kind: str) -> str:
     return ""
 
 
-class EventStream(Iterator[AgentEvent]):
+class EventStream:
     """Events of one streaming turn; ``.output`` is the :class:`Reply` once drained."""
 
     def __init__(
-        self, events: Iterator[AgentEvent], output: Callable[[EventStream], Reply]
+        self, events: AsyncIterator[AgentEvent], output: Callable[[EventStream], Reply]
     ) -> None:
         self._events = events
         self._output = output
         self.collected: list[AgentEvent] = []
         self._done = False
 
-    def __iter__(self) -> Self:
+    def __aiter__(self) -> Self:
         return self
 
-    def __next__(self) -> AgentEvent:
+    async def __anext__(self) -> AgentEvent:
         try:
-            event = next(self._events)
-        except StopIteration:
+            event = await anext(self._events)
+        except StopAsyncIteration:
             self._done = True
             raise
         self.collected.append(event)
@@ -226,16 +227,16 @@ class EventStream(Iterator[AgentEvent]):
             raise RuntimeError("stream is not exhausted yet — iterate it to the end first")
         return self._output(self)
 
-    def drain(self) -> Reply:
+    async def drain(self) -> Reply:
         """Consume the remaining events and return ``.output``."""
-        for _ in self:
+        async for _ in self:
             pass
         return self.output
 
-    def print(self, *, markdown: bool = True, console: Console | None = None) -> Reply:
+    async def print(self, *, markdown: bool = True, console: Console | None = None) -> Reply:
         """Render the stream live in the terminal with rich and return ``.output``."""
         with RunPrinter(console=console, markdown=markdown) as printer:
-            for event in self:
+            async for event in self:
                 printer.handle(event)
         return self.output
 
@@ -304,39 +305,56 @@ class McpServer:
         }
 
 
-class _AgentCore:
-    """State shared by :class:`Agent` and :class:`pi2py.AsyncAgent`.
+class Agent:
+    """A pi agent bound to one provider + model, holding one conversation.
 
-    One place for constructor validation, the transcript and the
-    ``agent.run`` payload, plus the structured-output retry loop, so the
-    sync and async twins cannot drift apart. Subclasses own the
-    transport-specific request methods.
+    ``model`` names a model; ``provider`` (a :class:`pi2py.model.Provider` or
+    a models.json entry) is the provider offering it. Without ``provider``,
+    ``model`` is resolved through ``registry`` — ``"provider/model"`` or a
+    bare id unique across providers — defaulting to pi's
+    ``~/.pi/agent/models.json``.
+
+    ``instructions`` is the system prompt; ``thinking_level`` and ``skills``
+    go to pi as they are. Each path in ``skills`` is scanned (``SKILL.md``
+    roots and loose ``.md`` children — see :mod:`pi2py.skills`), every
+    skill's name/description/location is listed in the system prompt, and the
+    model loads a matching skill's body on demand through the sidecar's
+    ``read_skill`` tool; ``include_default_skills=True`` adds the standard pi
+    locations. :meth:`prompt`\\(\\ ``skill=...``) forces one skill's body
+    into a single turn instead.
+
+    ``mcp_servers`` exposes their tools to the agent.
+
+    ``run_timeout`` (seconds, > 0) arms a sidecar watchdog that aborts a hung
+    turn — a wedged stream cannot block the caller forever.
+
+    ``structured_retries`` is how often a failed structured output
+    (``output_schema``) is asked again with the validation error.
+
+    ``audit_dir`` (with ``name``) turns on per-turn audit logging: every
+    :meth:`prompt` writes one summary JSONL entry — input, output, aggregated
+    usage, or the error — to ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
+
+    Every agent shares the process-wide sidecar unless ``process`` injects
+    another :class:`pi2py.transport.PiProcess`.
     """
 
-    _instructions: str | None
-    _payload: dict[str, Any]
-    _run_timeout: float | None
-    _structured_retries: int
-    _name: str
-    _audit_dir: Path | None
-    _id: str
-    messages: list[dict]
-
-    def _init_core(
+    def __init__(
         self,
         *,
         model: str,
-        provider: Provider | Mapping[str, object] | None,
-        registry: ModelRegistry | None,
-        instructions: str | Sequence[str] | None,
-        skills: Sequence[str | Path] | None,
-        include_default_skills: bool,
-        mcp_servers: Sequence[McpServer] | None,
-        thinking_level: ThinkingLevel | None,
-        run_timeout: float | None,
-        structured_retries: int,
-        name: str | None,
-        audit_dir: str | Path | None,
+        provider: Provider | Mapping[str, object] | None = None,
+        registry: ModelRegistry | None = None,
+        instructions: str | Sequence[str] | None = None,
+        skills: Sequence[str | Path] | None = None,
+        include_default_skills: bool = False,
+        mcp_servers: Sequence[McpServer] | None = None,
+        thinking_level: ThinkingLevel | None = None,
+        run_timeout: float | None = None,
+        structured_retries: int = _DEFAULT_STRUCTURED_RETRIES,
+        name: str | None = None,
+        audit_dir: str | Path | None = None,
+        process: ProcessHandle | None = None,
     ) -> None:
         resolved = _resolve_model(model, provider, registry)
         if thinking_level is not None and thinking_level not in THINKING_LEVELS:
@@ -369,7 +387,173 @@ class _AgentCore:
         self._name = name or "run"
         self._audit_dir = Path(audit_dir) if audit_dir is not None else None
         self._id = uuid.uuid4().hex
+        self._process = process
         self.messages: list[dict] = []
+
+    # -- turns ----------------------------------------------------------------
+
+    async def prompt(
+        self,
+        input: str,
+        *,
+        output_schema: type[BaseModel] | None = None,
+        skill: str | Path | None = None,
+    ) -> Reply:
+        """Run one turn to completion and return the assistant's reply.
+
+        ``output_schema`` makes the reply a validated instance of that
+        pydantic model, on ``.structured_output``. ``skill`` is a path to a
+        ``SKILL.md`` file or its directory whose body is injected after the
+        instructions for this turn only. For events as they arrive, use
+        :meth:`stream`.
+        """
+        instructions = (
+            self._with_skill(load_skill(skill)) if skill is not None else self._instructions
+        )
+        if output_schema is None:
+            return await self._turn(instructions, input)
+        return await self._structured(instructions, input, output_schema)
+
+    def stream(self, input: str) -> EventStream:
+        """Run one turn, yielding :class:`AgentEvent` as pi emits them.
+
+        The turn always finishes, even if the stream is abandoned early.
+        ``.output`` is the :class:`Reply` once drained.
+        """
+        return self._stream(self._instructions, input)
+
+    async def steer(self, text: str, *, follow_up: bool = False) -> None:
+        """Inject guidance into a turn in flight.
+
+        The text is queued on the pi agent and fed to the model on its next
+        request; ``follow_up=True`` instead waits for the current turn to
+        finish. Either way :meth:`continue_run` drains whatever is still
+        queued afterwards.
+        """
+        await (await self._ensure_process()).request(
+            "agent.steer", {"sessionId": self._id, "text": text, "followUp": follow_up}
+        )
+
+    async def continue_run(self) -> Reply:
+        """Start the next turn without new input.
+
+        pi's ``Agent.continue()``: steer/follow-up messages still queued
+        become this turn's user messages; after an aborted turn the model
+        resumes from its partial reply.
+        """
+        return await self._ask("agent.continue", {"sessionId": self._id}, "(continue)")
+
+    async def reset(self) -> None:
+        """Forget the conversation: the transcript here and the agent the
+        sidecar kept for steer/continue."""
+        await (await self._ensure_process()).request("session.clear", {"sessionId": self._id})
+        self.messages = []
+
+    # -- internals -----------------------------------------------------------
+
+    async def _structured(
+        self, instructions: str | None, input: str, schema: type[BaseModel]
+    ) -> Reply:
+        """One structured turn: up to ``_structured_retries`` retries.
+
+        Each attempt is a real turn, so the model sees its own failed reply;
+        the result merges the attempts — usage and events add up, content is
+        the last reply's.
+        """
+        ask = f"{instructions}\n\n{schema_prompt(schema)}" if instructions else schema_prompt(schema)
+        prompt = input
+        attempts: list[Reply] = []
+        for attempt in range(self._structured_retries + 1):
+            out = await self._turn(ask, prompt)
+            attempts.append(out)
+            try:
+                parsed = parse_structured(out.content, schema)
+            except StructuredOutputError as exc:
+                if attempt == self._structured_retries:
+                    raise
+                prompt = (
+                    f"Your previous reply was not valid JSON for the schema: {exc}. "
+                    "Reply again with the JSON document only."
+                )
+                continue
+            return _merged(attempts, content=out.content, structured_output=parsed)
+        raise AssertionError("unreachable")
+
+    async def _turn(self, instructions: str | None, input: str) -> Reply:
+        return await self._ask("agent.run", self._base_payload(instructions, input), input)
+
+    async def _ask(self, command: str, payload: dict[str, Any], input: str) -> Reply:
+        started = time.monotonic()
+        try:
+            data = await (await self._ensure_process()).request(
+                command, payload, timeout=self._wait_timeout()
+            )
+        except SidecarCommandError as exc:
+            error: BaseException = AgentError(str(exc))
+            write_audit(self._audit_dir, self._name, input, None, error)
+            raise error from exc
+        except BaseException as exc:
+            write_audit(self._audit_dir, self._name, input, None, exc)
+            raise
+        write_audit(self._audit_dir, self._name, input, data, None)
+        reply = _reply(data, started)
+        self.messages = reply.messages
+        return reply
+
+    def _stream(self, instructions: str | None, input: str) -> EventStream:
+        payload = self._base_payload(instructions, input)
+        events: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+        result: list[Record] = []
+        t0: list[float] = []
+        failure: list[BaseException] = []
+
+        def deliver(record: Record) -> None:
+            event = record.get("event")
+            if record.get("kind") == "agent" and isinstance(event, dict):
+                events.put_nowait(AgentEvent(type=str(event.get("type", "")), raw=event))
+
+        async def work() -> None:
+            process = await self._ensure_process()
+            t0.append(time.monotonic())
+            try:
+                data = await process.request(
+                    "agent.run",
+                    {**payload, "stream": True},
+                    timeout=self._wait_timeout(),
+                    on_event=deliver,
+                )
+            except SidecarCommandError as exc:
+                failure.append(AgentError(str(exc)))
+                write_audit(self._audit_dir, self._name, input, None, exc)
+            except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
+                failure.append(exc)
+                write_audit(self._audit_dir, self._name, input, None, exc)
+            else:
+                # written before the None sentinel, so the file exists by
+                # the time the stream is exhausted
+                write_audit(self._audit_dir, self._name, input, data, None)
+                result.append(data)
+                self.messages = _as_message_list(data.get("messages"))
+            finally:
+                events.put_nowait(None)
+
+        async def generate() -> AsyncIterator[AgentEvent]:
+            task = asyncio.create_task(work(), name="pi2py-agent-run")
+            while True:
+                event = await events.get()
+                if event is None:
+                    break
+                yield event
+            # A stream abandoned early simply stops — work() keeps running to
+            # completion (its audit entry still lands).
+            await task
+            if failure:
+                raise failure[0]
+
+        return EventStream(generate(), lambda stream: _reply(result[0], t0[0], stream.collected))
+
+    async def _ensure_process(self) -> ProcessHandle:
+        return self._process if self._process is not None else await shared_process()
 
     def _wait_timeout(self) -> float | None:
         """Transport wait budget: the watchdog fires first, then a short
@@ -388,55 +572,10 @@ class _AgentCore:
             "input": input,
         }
 
-    def _structured_plan(
-        self, instructions: str | None, input: str, schema: type[BaseModel]
-    ) -> Generator[tuple[str | None, str], Reply, Reply]:
-        """Coroutine of requests for one structured turn.
-
-        Yields ``(instructions, prompt)`` to send and receives the resulting
-        :class:`Reply` via ``send``; a reply that fails validation is answered
-        with the validation error, up to ``_structured_retries`` times. Each
-        attempt is a real turn, so the model sees its own failed reply. The
-        return value is the merged reply.
-        """
-        ask = (
-            f"{instructions}\n\n{schema_prompt(schema)}" if instructions else schema_prompt(schema)
-        )
-        prompt = input
-        attempts: list[Reply] = []
-        for attempt in range(self._structured_retries + 1):
-            out = yield (ask, prompt)
-            attempts.append(out)
-            try:
-                parsed = parse_structured(out.content, schema)
-            except StructuredOutputError as exc:
-                if attempt == self._structured_retries:
-                    raise
-                prompt = (
-                    f"Your previous reply was not valid JSON for the schema: {exc}. "
-                    "Reply again with the JSON document only."
-                )
-                continue
-            return _merged(attempts, content=out.content, structured_output=parsed)
-        raise AssertionError("unreachable")
-
     def _with_skill(self, body: str) -> str | None:
         """Base instructions with a skill body forced after them."""
         base = self._instructions
         return f"{base}\n\n{body}" if base else body
-
-
-def _drive(
-    plan: Generator[tuple[str | None, str], Reply, Reply],
-    call: Callable[[str | None, str], Reply],
-) -> Reply:
-    """Run a :meth:`_AgentCore._structured_plan` to completion, synchronously."""
-    pair = next(plan)
-    while True:
-        try:
-            pair = plan.send(call(*pair))
-        except StopIteration as stop:
-            return stop.value
 
 
 def _resolve_model(
@@ -493,212 +632,6 @@ def _audit_usage(data: Record | None) -> dict[str, int | float] | None:
         return None
     usage = Usage.from_messages(_as_message_list(data.get("newMessages")))
     return usage.as_dict() if usage is not None else None
-
-
-class Agent(_AgentCore):
-    """A pi agent bound to one provider + model, holding one conversation.
-
-    ``model`` names a model; ``provider`` (a :class:`pi2py.model.Provider` or
-    a models.json entry) is the provider offering it. Without ``provider``,
-    ``model`` is resolved through ``registry`` — ``"provider/model"`` or a
-    bare id unique across providers — defaulting to pi's
-    ``~/.pi/agent/models.json``.
-
-    ``instructions`` is the system prompt; ``thinking_level`` and ``skills``
-    go to pi as they are. Each path in ``skills`` is scanned (``SKILL.md``
-    roots and loose ``.md`` children — see :mod:`pi2py.skills`), every
-    skill's name/description/location is listed in the system prompt, and the
-    model loads a matching skill's body on demand through the sidecar's
-    ``read_skill`` tool; ``include_default_skills=True`` adds the standard pi
-    locations. :meth:`prompt`\\(\\ ``skill=...``) forces one skill's body
-    into a single turn instead.
-
-    ``mcp_servers`` exposes their tools to the agent.
-
-    ``run_timeout`` (seconds, > 0) arms a sidecar watchdog that aborts a hung
-    turn — a wedged stream cannot block the caller forever.
-
-    ``structured_retries`` is how often a failed structured output
-    (``output_schema``) is asked again with the validation error.
-
-    ``audit_dir`` (with ``name``) turns on per-turn audit logging: every
-    :meth:`prompt` writes one summary JSONL entry — input, output, aggregated
-    usage, or the error — to ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
-
-    Every agent shares the process-wide sidecar unless ``process`` injects
-    another :class:`pi2py.transport.PiProcess`.
-    """
-
-    def __init__(
-        self,
-        *,
-        model: str,
-        provider: Provider | Mapping[str, object] | None = None,
-        registry: ModelRegistry | None = None,
-        instructions: str | Sequence[str] | None = None,
-        skills: Sequence[str | Path] | None = None,
-        include_default_skills: bool = False,
-        mcp_servers: Sequence[McpServer] | None = None,
-        thinking_level: ThinkingLevel | None = None,
-        run_timeout: float | None = None,
-        structured_retries: int = _DEFAULT_STRUCTURED_RETRIES,
-        name: str | None = None,
-        audit_dir: str | Path | None = None,
-        process: ProcessHandle | None = None,
-    ) -> None:
-        self._process = process
-        self._init_core(
-            model=model,
-            provider=provider,
-            registry=registry,
-            instructions=instructions,
-            skills=skills,
-            include_default_skills=include_default_skills,
-            mcp_servers=mcp_servers,
-            thinking_level=thinking_level,
-            run_timeout=run_timeout,
-            structured_retries=structured_retries,
-            name=name,
-            audit_dir=audit_dir,
-        )
-
-    # -- turns ---------------------------------------------------------------
-
-    def prompt(
-        self,
-        input: str,
-        *,
-        output_schema: type[BaseModel] | None = None,
-        skill: str | Path | None = None,
-    ) -> Reply:
-        """Run one turn to completion and return the assistant's reply.
-
-        ``output_schema`` makes the reply a validated instance of that
-        pydantic model, on ``.structured_output``. ``skill`` is a path to a
-        ``SKILL.md`` file or its directory whose body is injected after the
-        instructions for this turn only. For events as they arrive, use
-        :meth:`stream`.
-        """
-        instructions = (
-            self._with_skill(load_skill(skill)) if skill is not None else self._instructions
-        )
-        if output_schema is not None:
-            return _drive(
-                self._structured_plan(instructions, input, output_schema),
-                lambda ask, prompt: self._turn(ask, prompt),
-            )
-        return self._turn(instructions, input)
-
-    def stream(self, input: str) -> EventStream:
-        """Run one turn, yielding :class:`AgentEvent` as pi emits them.
-
-        The turn always finishes, even if the stream is abandoned early.
-        ``.output`` is the :class:`Reply` once drained.
-        """
-        return self._stream(self._instructions, input)
-
-    def steer(self, text: str, *, follow_up: bool = False) -> None:
-        """Inject guidance into a turn in flight.
-
-        The text is queued on the pi agent and fed to the model on its next
-        request; ``follow_up=True`` instead waits for the current turn to
-        finish. Either way :meth:`continue_run` drains whatever is still
-        queued afterwards.
-        """
-        self._ensure_process().request(
-            "agent.steer", {"sessionId": self._id, "text": text, "followUp": follow_up}
-        )
-
-    def continue_run(self) -> Reply:
-        """Start the next turn without new input.
-
-        pi's ``Agent.continue()``: steer/follow-up messages still queued
-        become this turn's user messages; after an aborted turn the model
-        resumes from its partial reply.
-        """
-        return self._ask("agent.continue", {"sessionId": self._id}, "(continue)")
-
-    def reset(self) -> None:
-        """Forget the conversation: the transcript here and the agent the
-        sidecar kept for steer/continue."""
-        self._ensure_process().request("session.clear", {"sessionId": self._id})
-        self.messages = []
-
-    # -- internals -----------------------------------------------------------
-
-    def _turn(self, instructions: str | None, input: str) -> Reply:
-        return self._ask("agent.run", self._base_payload(instructions, input), input)
-
-    def _ask(self, command: str, payload: dict[str, Any], input: str) -> Reply:
-        started = time.monotonic()
-        try:
-            data = self._ensure_process().request(command, payload, timeout=self._wait_timeout())
-        except SidecarCommandError as exc:
-            error: BaseException = AgentError(str(exc))
-            self._write_audit(input, None, error)
-            raise error from exc
-        except BaseException as exc:
-            self._write_audit(input, None, exc)
-            raise
-        self._write_audit(input, data, None)
-        reply = _reply(data, started)
-        self.messages = reply.messages
-        return reply
-
-    def _stream(self, instructions: str | None, input: str) -> EventStream:
-        payload = self._base_payload(instructions, input)
-        process = self._ensure_process()
-        events: queue.SimpleQueue[AgentEvent | None] = queue.SimpleQueue()
-        result: list[Record] = []
-        t0: list[float] = []
-        failure: list[BaseException] = []
-
-        def deliver(record: Record) -> None:
-            event = record.get("event")
-            if record.get("kind") == "agent" and isinstance(event, dict):
-                events.put(AgentEvent(type=str(event.get("type", "")), raw=event))
-
-        def work() -> None:
-            t0.append(time.monotonic())
-            try:
-                data = process.request(
-                    "agent.run",
-                    {**payload, "stream": True},
-                    on_event=deliver,
-                    timeout=self._wait_timeout(),
-                )
-            except SidecarCommandError as exc:
-                failure.append(AgentError(str(exc)))
-                self._write_audit(input, None, exc)
-            except BaseException as exc:  # noqa: BLE001 — re-raised by the generator once the stream drains
-                failure.append(exc)
-                self._write_audit(input, None, exc)
-            else:
-                # written before the None sentinel, so the file exists by
-                # the time the generator is exhausted
-                self._write_audit(input, data, None)
-                result.append(data)
-                self.messages = _as_message_list(data.get("messages"))
-            finally:
-                events.put(None)
-
-        def generate() -> Iterator[AgentEvent]:
-            threading.Thread(target=work, name="pi2py-agent-run", daemon=True).start()
-            while True:
-                event = events.get()
-                if event is None:
-                    if failure:
-                        raise failure[0]
-                    return
-                yield event
-
-        return EventStream(generate(), lambda stream: _reply(result[0], t0[0], stream.collected))
-
-    def _ensure_process(self) -> ProcessHandle:
-        return self._process if self._process is not None else shared_process()
-
-    def _write_audit(self, input: str, data: Record | None, error: BaseException | None) -> None:
-        write_audit(self._audit_dir, self._name, input, data, error)
 
 
 def write_audit(

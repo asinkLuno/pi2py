@@ -38,7 +38,7 @@ h.add(
     h.edge_from(polish).to(h.end_node),
 )
 
-result = h.run()  # → RunResult(run_id, status, output, attempts)
+result = await h.run()  # → RunResult(run_id, status, output, attempts)
 print(result.output)
 ```
 
@@ -46,7 +46,7 @@ print(result.output)
 - `h.ai(id, prompt, …)` 是 AI 节点，返回模型回复的文本（传 `output=SomeModel` 时返回校验后的实例）。`prompt` 里的 `{state.x}` 和 `{inputs}` 在执行时用 `str.format` 填充，`inputs` 是上游节点的输出；`prompt` 也可以是接收 `NodeContext` 的函数。
 - 节点 id 默认取函数名；用 `@h.step(node_id=…)` 或 `h.ai("id", …)` 指定。
 - 连线用 pydantic-graph 的构建器：`h.edge_from(a, b).to(c)`、`h.match(SomeType)`（按上游返回值类型分支）、`h.start_node` / `h.end_node`；`h.node("id")` 取已注册的节点。
-- `h.run(inputs, state=…)` 同步执行并返回 `RunResult`，`await h.arun(…)` 是异步版本。`state` 是跨节点共享的 pydantic 模型，每个节点执行前都会把它的快照写进记录。
+- `await h.run(inputs, state=…)` 执行并返回 `RunResult`。`state` 是跨节点共享的 pydantic 模型，每个节点执行前都会把它的快照写进记录。
 
 ## 在函数节点里调模型
 
@@ -55,17 +55,16 @@ print(result.output)
 ```python
 @h.step
 async def summarise(ctx: NodeContext[State]) -> str:
-    reply = await ctx.aask(f"Summarise: {ctx.inputs}", model="prov/other")
+    reply = await ctx.ask(f"Summarise: {ctx.inputs}", model="prov/other")
     return reply.content
 
 
-def score(ctx: NodeContext[State]) -> int:
-    return ctx.ask(
-        f"Rate 1-5: {ctx.inputs}", output=Rating
-    ).structured_output.score  # output= 时得到 pydantic 实例
+async def score(ctx: NodeContext[State]) -> int:
+    reply = await ctx.ask(f"Rate 1-5: {ctx.inputs}", output=Rating)
+    return reply.structured_output.score  # output= 时得到 pydantic 实例
 ```
 
-`ctx.ask(…)` 是同步版本。模型按 **调用处参数 > `[nodes.<id>]` 的设置 > 全局默认** 解析；三处都没有时抛 `HarnessError`。
+`ctx.ask(…)` 是协程，只能在 `async` 函数节点里 `await`。模型按 **调用处参数 > `[nodes.<id>]` 的设置 > 全局默认** 解析；三处都没有时抛 `HarnessError`。
 
 `ctx.artifact(name, content, media_type=…)` 把产物存进本次尝试，`ctx.emit({...})` 向 `h.on_event` 和网页端发一条进度事件。
 
@@ -108,22 +107,23 @@ args = ["-y", "chrome-devtools-mcp@latest", "--user-data-dir", "/abs/path/browse
 tool_prefix = "browser"
 ```
 
-浏览器就是这样接入的：pi2py 不绑定浏览器实现，`--user-data-dir` 指向固定目录即可保留登录状态（详见 [工具：MCP](tools-mcp.md#浏览器)）。
+浏览器就是这样接入的：pi2py 不绑定浏览器实现，`--user-data-dir` 指向固定目录即可保留登录状态（详见 [工具：MCP](tools-mcp.md#%E6%B5%8F%E8%A7%88%E5%99%A8)）。
 
 ## 重跑
 
+````python
 ```python
-first = h.run()
+first = await h.run()
 if first.status == "failed":
-    h.rerun(first.run_id)  # 原地重试失败的节点，上游不重跑
-again = h.rerun(
+    await h.rerun(first.run_id)  # 原地重试失败的节点，上游不重跑
+again = await h.rerun(
     first.run_id,
     from_node="polish",
     patch_state={"topic": "other"},
     patch_inputs="新的输入",
     set_model={"polish": "prov/other"},
 )
-```
+````
 
 - 不带 `from_node`：在**同一个 run** 里重试最后一个失败的节点，新尝试的 `parent_attempt_id` 指向失败的那次。
 - 带 `from_node`：创建**子 run**（`parent_run_id`、`from_node` 记在 runs 表），上游节点的尝试以 `copied` 状态复制过来，然后从该节点开始执行。`patch_state` / `patch_inputs` 覆盖它看到的状态和输入，`set_model` 按节点 id 换模型。
@@ -167,7 +167,7 @@ cd ui && yarn dev                # 开发时热更新，/api 代理到 127.0.0.1
 AI 节点默认以流式方式调用模型，整理后的消息（去掉签名等细节）作为该次尝试的 `messages` 产物入库；`ask(..., output=Schema)` 需要结构化输出时走非流式调用，消息同样入库。函数节点没有消息，只有输入和输出。
 
 ```python
-h.run(verbose=True)  # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
+await h.run(verbose=True)  # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
 ```
 
 `verbose` 只影响这一次 run（`rerun` 同理）；不传时终端保持安静，网页端仍能实时看到。

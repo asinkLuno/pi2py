@@ -2,7 +2,7 @@
 
 从 Python 调用 [pi](https://github.com/earendil-works/pi) 的 agent 核心（[`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）。Python 侧只做门面，真正的 agent 循环跑在随 wheel 分发的 Node sidecar 进程里，两边用 JSONL 协议通信（内部机制见 [Sidecar 机制](sidecar.md)）。
 
-`Agent` 对象就是一段对话：`agent.prompt()` 发一轮、返回 `Reply`，并记住对话供下一轮使用；`agent.stream()` 产出流式 `AgentEvent`，不传 `process` 的同步 `Agent` 共用一个进程级 sidecar；`AsyncAgent` 在每个事件循环内共用一个 sidecar。
+`Agent` 对象就是一段对话：`await agent.prompt()` 发一轮、返回 `Reply`，并记住对话供下一轮使用；`agent.stream()` 产出流式 `AgentEvent`；不传 `process` 的 `Agent` 在每个事件循环内共用一个 sidecar。
 
 ## 安装
 
@@ -16,20 +16,27 @@ uv run pytest -q   # 测试
 ## 快速开始
 
 ```python
+import asyncio
+
 from pi2py import Agent
 
 # 模型来自 pi 自己的 ~/.pi/agent/models.json；也可以用 provider=... 内联一个 provider
 agent = Agent(model="dianxian-note/dots3-note-prev", instructions="用中文回答。")
 
-reply = agent.prompt("你好")
-print(reply.content)
 
-# 流式：逐事件拿到增量
-for event in agent.stream("讲个笑话"):
-    print(event.delta, end="", flush=True)
+async def main() -> None:
+    reply = await agent.prompt("你好")
+    print(reply.content)
 
-# 或者直接渲染到终端（rich：思考过程置灰，正文按 markdown 实时渲染）
-agent.stream("讲个笑话").print()
+    # 流式：逐事件拿到增量
+    async for event in agent.stream("讲个笑话"):
+        print(event.delta, end="", flush=True)
+
+    # 或者直接渲染到终端（rich：思考过程置灰，正文按 markdown 实时渲染）
+    await agent.stream("讲个笑话").print()
+
+
+asyncio.run(main())
 ```
 
 自定义 provider（models.json 的条目格式）直接传字典：
@@ -67,7 +74,7 @@ agent = Agent(model="dianxian-note/dots3-note-prev", provider=PROVIDER)
 
 | 需求 | 入口 | 文档 |
 | --- | --- | --- |
-| 单次调用、流式事件、结构化输出、多轮会话、steer / continue、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](agent.md) |
+| 单次调用、流式事件、结构化输出、多轮会话、steer / continue、超时控制 | `Agent`（asyncio） | [Agent 用法](agent.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](tools-mcp.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](skills.md) |
 | 把多个 AI 节点与函数节点编成图，执行记录入库、可重跑、可可视化 | `pi2py.harness.Harness` | [Harness](harness.md) |

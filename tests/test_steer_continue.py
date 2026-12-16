@@ -11,6 +11,7 @@ OpenAI chat-completions SSE endpoint:
   queue until ``continue_()`` drains it into a second model call.
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -40,33 +41,33 @@ class _RecordingProcess:
         self.started = False
         self.closed = False
 
-    def start(self) -> None:
+    async def start(self) -> None:
         self.started = True
 
-    def request(
+    async def request(
         self,
         command: str,
         payload: Mapping[str, object] | None = None,
         *,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
         on_event: object = None,
     ) -> Record:
         self.calls.append((command, dict(payload or {})))
         return {"content": "done", "messages": [], "newMessages": []}
 
-    def close(self, timeout: float = 5.0) -> None:
+    async def close(self, timeout: float = 5.0) -> None:  # noqa: ASYNC109
         self.closed = True
 
 
 # --- command payloads ---------------------------------------------------------
 
 
-def test_steer_and_continue_target_the_agent() -> None:
+async def test_steer_and_continue_target_the_agent() -> None:
     proc = _RecordingProcess()
     agent = Agent(model="m", provider={"id": "p"}, process=proc)
-    agent.steer("focus on performance")
-    agent.steer("queue this", follow_up=True)
-    out = agent.continue_run()
+    await agent.steer("focus on performance")
+    await agent.steer("queue this", follow_up=True)
+    out = await agent.continue_run()
     session_id = proc.calls[0][1]["sessionId"]
     assert proc.calls == [
         (
@@ -147,19 +148,8 @@ def _fake_provider(port: int) -> dict[str, Any]:
     }
 
 
-def _run_in_thread(agent: Agent, prompt: str) -> tuple[threading.Thread, list[Reply]]:
-    out: list[Reply] = []
-
-    def work() -> None:
-        out.append(agent.prompt(prompt))
-
-    thread = threading.Thread(target=work)
-    thread.start()
-    return thread, out
-
-
 @needs_node
-def test_steer_injects_into_a_running_turn() -> None:
+async def test_steer_injects_into_a_running_turn() -> None:
     def turn(body: dict, count: int) -> list[dict]:
         if count == 1:
             return [
@@ -192,15 +182,14 @@ def test_steer_injects_into_a_running_turn() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
-        thread, out = _run_in_thread(agent, "do the task")
+        task = asyncio.create_task(agent.prompt("do the task"))
         # Wait until the model call is in flight, then steer mid-run.
         deadline = time.monotonic() + 10
-        while not fake.requests and time.monotonic() < deadline:
-            time.sleep(0.01)
-        agent.steer("focus on performance")
+        while not fake.requests and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        await agent.steer("focus on performance")
         fake.release.set()
-        thread.join(timeout=30)
-        assert out
+        out = [await asyncio.wait_for(task, timeout=30)]
         assert out[0].content == "second"
         second = fake.requests[1]
         assert any(
@@ -212,7 +201,7 @@ def test_steer_injects_into_a_running_turn() -> None:
 
 
 @needs_node
-def test_continue_delivers_queued_follow_up() -> None:
+async def test_continue_delivers_queued_follow_up() -> None:
     """``continue_run()`` drains a queued follow-up into a new model turn."""
 
     def turn(body: dict, count: int) -> list[dict]:
@@ -247,11 +236,11 @@ def test_continue_delivers_queued_follow_up() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
-        first = agent.prompt("start the task")
+        first = await agent.prompt("start the task")
         assert first.content == "first"
         # No turn in flight: the follow-up waits in the queue.
-        agent.steer("and then refine it", follow_up=True)
-        resumed = agent.continue_run()
+        await agent.steer("and then refine it", follow_up=True)
+        resumed = await agent.continue_run()
         assert len(fake.requests) == 2
         assert resumed.content == "second turn"
         second = fake.requests[1]
@@ -265,7 +254,7 @@ def test_continue_delivers_queued_follow_up() -> None:
 
 
 @needs_node
-def test_second_prompt_replays_the_conversation() -> None:
+async def test_second_prompt_replays_the_conversation() -> None:
     """The agent owns the transcript: turn two sends turn one back to the model."""
 
     def turn(body: dict, count: int) -> list[dict]:
@@ -289,8 +278,8 @@ def test_second_prompt_replays_the_conversation() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
-        first = agent.prompt("one")
-        second = agent.prompt("two")
+        first = await agent.prompt("one")
+        second = await agent.prompt("two")
     finally:
         server.shutdown()
     assert agent.messages == second.messages

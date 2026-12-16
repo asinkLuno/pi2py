@@ -5,14 +5,14 @@ Python transport/agent/render/node/install layers directly or against minimal
 local Node scripts.
 """
 
+import asyncio
 import json
 import os
 import shutil
 import stat
-import threading
 import time
 from pathlib import Path
-lazy from collections.abc import Iterator
+lazy from collections.abc import AsyncIterator
 
 import pytest
 from rich.console import Console
@@ -31,6 +31,14 @@ from pi2py.agent import AgentEvent, EventStream, Reply, Usage
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
+REAL_SIDECAR = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node"
+
+
+def _audit_files(directory: Path) -> set[str]:
+    """Content of every audit file in ``directory``, sorted by file name."""
+    files = sorted(directory.glob("*.jsonl"))
+    assert len(files) == 2
+    return {json.loads(f.read_text(encoding="utf-8"))["content"] for f in files}
 
 
 def _write_sidecar(directory: Path, body: str) -> Path:
@@ -42,7 +50,7 @@ def _write_sidecar(directory: Path, body: str) -> Path:
 
 
 @needs_node
-def test_start_fails_fast_when_sidecar_crashes_immediately(tmp_path: Path) -> None:
+async def test_start_fails_fast_when_sidecar_crashes_immediately(tmp_path: Path) -> None:
     _write_sidecar(
         tmp_path,
         'process.stderr.write("boom on boot\\n"); process.exit(42);\n',
@@ -50,27 +58,26 @@ def test_start_fails_fast_when_sidecar_crashes_immediately(tmp_path: Path) -> No
     proc = PiProcess(sidecar_dir=tmp_path, startup_timeout=10.0)
     t0 = time.monotonic()
     with pytest.raises(PiProcessError, match="boom on boot"):
-        proc.start()
+        await proc.start()
     elapsed = time.monotonic() - t0
     assert elapsed < 3.0, f"start() hung {elapsed:.2f}s instead of failing fast"
     assert not proc.alive
 
 
 @needs_node
-def test_agent_recovers_after_initial_start_failure(
+async def test_agent_recovers_after_initial_start_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
 
     class FlakyProcess(PiProcess):
-        def start(self) -> None:
+        async def start(self) -> None:
             nonlocal calls
             calls += 1
             if calls == 1:
                 raise PiProcessError("transient boot failure")
-            super().start()
+            await super().start()
 
-    real_sidecar = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node"
     # Use a minimal echo-like sidecar that handles agent.run offline.
     _write_sidecar(
         tmp_path,
@@ -93,22 +100,21 @@ def test_agent_recovers_after_initial_start_failure(
         send({ type: "ready", protocol: 1, node: process.version });
         """,
     )
-    assert real_sidecar.is_dir()
+    assert REAL_SIDECAR.is_dir()
     monkeypatch.setattr(
         "pi2py.transport.PiProcess",
         lambda: FlakyProcess(sidecar_dir=tmp_path),
     )
-    monkeypatch.setattr("pi2py.transport._shared_process", None)
     agent = Agent(model="m", provider={"id": "p"})
     with pytest.raises(PiProcessError, match="transient boot failure"):
-        agent.prompt("first")
+        await agent.prompt("first")
     # Second call must retry spawning instead of reusing a broken PiProcess.
-    out = agent.prompt("second")
+    out = await agent.prompt("second")
     assert out.content == "ok"
 
 
 @needs_node
-def test_timeout_sends_abort_and_drops_stale_events(tmp_path: Path) -> None:
+async def test_timeout_sends_abort_and_drops_stale_events(tmp_path: Path) -> None:
     """When a request times out, sidecar receives abort and late events do not
     leak to the global on_event handler."""
     _write_sidecar(
@@ -154,17 +160,17 @@ def test_timeout_sends_abort_and_drops_stale_events(tmp_path: Path) -> None:
         """,
     )
     global_events: list[dict] = []
-    with PiProcess(sidecar_dir=tmp_path, on_event=global_events.append) as proc:
+    async with PiProcess(sidecar_dir=tmp_path, on_event=global_events.append) as proc:
         with pytest.raises(SidecarTimeout):
-            proc.request("slow", timeout=0.15, on_event=lambda _: None)
+            await proc.request("slow", timeout=0.15, on_event=lambda _: None)
         # Subsequent request succeeds quickly because abort unblocked slow work.
-        res = proc.request("was_aborted", timeout=2.0)
+        res = await proc.request("was_aborted", timeout=2.0)
         assert res["aborted"] is True
     assert global_events == []
 
 
 @needs_node
-def test_concurrent_close_and_request_never_raises_value_error(tmp_path: Path) -> None:
+async def test_concurrent_close_and_request_never_raises_value_error(tmp_path: Path) -> None:
     _write_sidecar(
         tmp_path,
         """
@@ -189,24 +195,23 @@ def test_concurrent_close_and_request_never_raises_value_error(tmp_path: Path) -
     unexpected: list[BaseException] = []
     for _ in range(10):
         proc = PiProcess(sidecar_dir=tmp_path)
-        proc.start()
+        await proc.start()
 
-        def hammer(p: PiProcess = proc) -> None:
+        async def hammer(p: PiProcess = proc) -> None:
             for _ in range(20):
                 try:
-                    p.request("ping", timeout=2.0)
+                    await p.request("ping", timeout=2.0)
                 except PiProcessError:
                     return
                 except BaseException as exc:  # noqa: BLE001
                     unexpected.append(exc)
                     return
+                await asyncio.sleep(0)
 
-        t = threading.Thread(target=hammer)
-        t.start()
-        time.sleep(0.002)
-        proc.close()
-        t.join(timeout=5.0)
-    assert unexpected == []
+        task = asyncio.create_task(hammer())
+        await asyncio.sleep(0.002)
+        await proc.close()
+        await asyncio.wait_for(task, timeout=5.0)
 
 
 @needs_node
@@ -268,11 +273,11 @@ def test_usage_sums_messages_and_skips_non_numeric() -> None:
     assert Reply("x").usage is None
 
 
-def test_audit_log_sanitizes_name_and_avoids_overwrite(
+async def test_audit_log_sanitizes_name_and_avoids_overwrite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class StubProcess:
-        def request(self, command: str, payload: dict, **kwargs: object) -> dict:
+        async def request(self, command: str, payload: dict, **kwargs: object) -> dict:
             return {"content": payload["input"], "messages": []}
 
     agent = Agent(
@@ -282,23 +287,20 @@ def test_audit_log_sanitizes_name_and_avoids_overwrite(
         audit_dir=tmp_path,
     )
     monkeypatch.setattr(agent, "_process", StubProcess())
-    agent.prompt("one")
-    agent.prompt("two")
+    await agent.prompt("one")
+    await agent.prompt("two")
     # Files must stay directly inside tmp_path (no directory traversal) and not overwrite.
-    files = sorted(tmp_path.glob("*.jsonl"))
-    assert len(files) == 2
-    contents = {json.loads(f.read_text(encoding="utf-8"))["content"] for f in files}
-    assert contents == {"one", "two"}
+    assert await asyncio.to_thread(_audit_files, tmp_path) == {"one", "two"}
 
 
-def test_print_response_stops_live_on_stream_error(
+async def test_print_response_stops_live_on_stream_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TERM", "xterm-256color")
     stopped: list[bool] = []
     orig_stop = RunPrinter.close if hasattr(RunPrinter, "close") else None
 
-    def failing() -> Iterator[AgentEvent]:
+    async def failing() -> AsyncIterator[AgentEvent]:
         yield AgentEvent(
             type="message_start",
             raw={"type": "message_start", "message": {"role": "assistant"}},
@@ -330,7 +332,7 @@ def test_print_response_stops_live_on_stream_error(
     buf = io.StringIO()
     console = Console(file=buf, width=80, force_terminal=True)
     with pytest.raises(RuntimeError, match="stream died mid-flight"):
-        EventStream(failing(), unfinished).print(console=console)
+        await EventStream(failing(), unfinished).print(console=console)
     assert stopped, "Live.stop() was not called when stream raised mid-flight"
     _ = orig_stop
 

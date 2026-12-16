@@ -19,15 +19,13 @@ from any node.
 
     h.add(h.start_node → collect, collect → draft, draft → score, score → h.end_node)
 
-    result = h.run(State(topic="graphs"))
-    h.rerun(result.run_id, from_node="draft", set_model={"draft": "other/model"})
+    result = await h.run(State(topic="graphs"))
+    await h.rerun(result.run_id, from_node="draft", set_model={"draft": "other/model"})
 """
 
-import asyncio
 import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -169,39 +167,8 @@ class NodeContext[StateT = Any, InputT = Any]:
         """Send a progress event about this attempt to ``harness.on_event`` (and the web UI)."""
         self.deps.emit({"type": "attempt_event", "node_id": self.node_id, **event})
 
-    def ask(
-        self,
-        prompt: str,
-        *,
-        model: str | None = None,
-        output: OutputType = None,
-        provider: Provider | None = None,
-        instructions: str | Sequence[str] | None = None,
-        thinking_level: ThinkingLevel | None = None,
-        skills: Sequence[str | Path] | None = None,
-        session: bool | None = None,
-    ) -> Reply:
-        """One AI call; the node's config supplies anything left as ``None``."""
-        # a sync node runs on the loop's thread, so the coroutine needs its own loop
-        # a sync step runs on the loop's thread, so the coroutine needs a
-        # thread (and loop) of its own
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(
-                lambda: asyncio.run(
-                    self.aask(
-                        prompt,
-                        model=model,
-                        output=output,
-                        provider=provider,
-                        instructions=instructions,
-                        thinking_level=thinking_level,
-                        skills=skills,
-                        session=session,
-                    )
-                )
-            ).result()
 
-    async def aask(
+    async def ask(
         self,
         prompt: str,
         *,
@@ -229,7 +196,7 @@ class NodeContext[StateT = Any, InputT = Any]:
             if (session if session is not None else cfg.session)
             else None
         )
-        agent = self.deps.harness._agent(
+        agent = await self.deps.harness._agent(
             model,
             provider if provider is not None else cfg.provider,
             instructions if instructions is not None else cfg.instructions,
@@ -245,19 +212,15 @@ class NodeContext[StateT = Any, InputT = Any]:
             for op in ops:
                 self.emit({"type": "attempt_messages", "attempt_id": self.attempt_id, **op})
 
-        def plain() -> Reply:
-            result = agent.prompt(prompt, output_schema=output)
+        # structured output needs prompt(); otherwise stream() so viewers follow along live
+        if output is not None:
+            result = await agent.prompt(prompt, output_schema=output)
             patch(log.extend(result.new_messages))
-            return result
-
-        def streamed() -> Reply:
+        else:
             stream = agent.stream(prompt)
-            for event in stream:
+            async for event in stream:
                 patch(log.feed(event))
-            return stream.output
-
-        # structured output needs run(); otherwise stream() so viewers follow along live
-        result = await asyncio.to_thread(plain if output is not None else streamed)
+            result = stream.output
         self.usage.add(result.usage)
         self.artifact("response", result.content, media_type="text/markdown")
         self.deps.store.save_artifact(
@@ -350,7 +313,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 if callable(prompt)
                 else prompt.format(state=ctx.state, inputs=ctx.inputs)
             )
-            result = await ctx.aask(
+            result = await ctx.ask(
                 str(text),
                 model=model,
                 output=output,
@@ -491,22 +454,16 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     # -- running ---------------------------------------------------------------
 
-    def run(
+    async def run(
         self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
     ) -> RunResult:
         """Execute the graph once and record every node as an attempt.
 
         ``verbose=True`` prints every node's progress to the terminal as it runs.
         """
-        return asyncio.run(self.arun(inputs, state=state, verbose=verbose))
-
-    async def arun(
-        self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
-    ) -> RunResult:
         run_id = self.store.create_run(self.name, inputs)
         return await self._execute(run_id, state, inputs, first=None, verbose=verbose)
-
-    def rerun(
+    async def rerun(
         self,
         run_id: int,
         *,
@@ -526,27 +483,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         ``patch_state`` / ``patch_inputs`` replace those recorded values;
         ``set_model`` maps node ids to a model for the rest of this run.
         """
-        return asyncio.run(
-            self.arerun(
-                run_id,
-                from_node=from_node,
-                patch_state=patch_state,
-                patch_inputs=patch_inputs,
-                set_model=set_model,
-                verbose=verbose,
-            )
-        )
-
-    async def arerun(
-        self,
-        run_id: int,
-        *,
-        from_node: str | None = None,
-        patch_state: Mapping[str, Any] | None = None,
-        patch_inputs: Any = None,
-        set_model: Mapping[str, str] | None = None,
-        verbose: bool = False,
-    ) -> RunResult:
         attempts = self.store.list_attempts(run_id)
         target = _rerun_target(run_id, attempts, from_node)
         state = _patched_state(self.state_type, target.state_before, patch_state)
@@ -633,23 +569,27 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     def read(self, artifact: ArtifactRecord) -> bytes:
         return self.store.read_blob(artifact.sha256)
 
-    def close(self) -> None:
+    async def aclose(self) -> None:
         """Close the sidecar process if one was started, then the store."""
-        if self._process is not None:
-            self._process.close()
-            self._process = None
-            self._agents.clear()  # they hold the closed process
-        self.store.close()
+        if self._process is None:
+            self.store.close()
+            return
+        process, self._process = self._process, None
+        self._agents.clear()  # they hold that process
+        try:
+            await process.close()
+        finally:
+            self.store.close()
 
-    def __enter__(self) -> Harness[StateT, OutputT, InputT]:
+    async def __aenter__(self) -> Harness[StateT, OutputT, InputT]:
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
 
     # -- internals -------------------------------------------------------------
 
-    def _agent(
+    async def _agent(
         self,
         model: str,
         provider: Provider | None,
@@ -666,7 +606,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             return self._agents[session_key]
         if self._process is None:
             self._process = PiProcess()
-            self._process.start()
+            await self._process.start()
         agent = Agent(
             model=model,
             provider=provider or self.settings.provider,
