@@ -16,3 +16,9 @@
 3. **深度思考与重构前置**
    - 在输出代码前，先在内部评估当前实现与“理想终态”的差距。
    - 直接给出**理想终态的重构方案**，不要询问“是否需要保持向后兼容”或提供“保守修改版”作为备选。
+
+## Git 工作流
+
+- 提交信息遵循 Conventional Commits（`type(scope): subject`），与仓库历史保持一致；提交后直接推送到 `origin/main`。
+- 提交身份使用仓库本地配置（`guozr <guozr1997@hotmail.com>`），不要改动全局 git 配置。
+- GitHub 相关读写一律用 `gh`，不手写 `curl` 调 `api.github.com`。
