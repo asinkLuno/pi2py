@@ -3,8 +3,8 @@
 The sidecar streams fine-grained events (text deltas, tool lifecycle). A
 :class:`MessageLog` folds them into whole messages — the same shape pi uses,
 minus signatures and provider details — and yields small patch operations
-(``set`` / ``delta``) so a live viewer can follow along. The finished log is
-what the harness stores as the attempt's ``messages`` artifact.
+(``set`` / ``delta``) so a live viewer can follow along: the harness forwards
+them as ``attempt_messages`` events and the web UI keeps one log per attempt.
 """
 
 from collections.abc import Iterable, Mapping
@@ -12,8 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pi2py.agent import AgentEvent
-
-MESSAGES_ARTIFACT = "messages"
 
 
 def _text_of(content: object) -> str:

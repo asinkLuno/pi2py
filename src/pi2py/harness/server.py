@@ -143,9 +143,6 @@ class HarnessServer:
                     case ["api", "runs", run_id, "attempts"] if run_id.isdigit():
                         h.store.get_run(int(run_id))  # 404 for unknown ids
                         return [asdict(a) for a in h.attempts(int(run_id))]
-                    case ["api", "attempts", attempt_id, "messages"] if attempt_id.isdigit():
-                        h.store.get_attempt(int(attempt_id))
-                        return h.messages(int(attempt_id))
                 raise StoreError(f"unknown resource {path!r}")
 
             def _json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:

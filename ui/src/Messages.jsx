@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef } from 'react';
 import { Alert, Collapse, Empty, Space, Tag, Typography, theme } from 'antd';
 import { ToolOutlined, UserOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
@@ -10,9 +10,14 @@ const { Text, Paragraph } = Typography;
 const listeners = new Set();
 let source = null;
 
+/** attempt id → its tidy messages, rebuilt from the event stream (the server replays its history). */
+const logs = new Map();
+
 function connect() {
   if (source) return;
   source = new EventSource('/api/events');
+  // every (re)connection starts with a full replay, so the logs start over too
+  source.onopen = () => logs.clear();
   source.onmessage = (m) => {
     let event;
     try {
@@ -20,10 +25,12 @@ function connect() {
     } catch {
       return;
     }
+    if (event.type === 'attempt_messages') {
+      logs.set(event.attempt_id, applyPatch(logs.get(event.attempt_id) ?? [], event));
+    }
     for (const fn of listeners) fn(event);
   };
 }
-
 /** Subscribe to harness events; the handler may change every render. */
 export function useEvents(handler) {
   const ref = useRef(handler);
@@ -65,31 +72,13 @@ export function applyPatch(messages, patch) {
 
 /** The tidy messages of one attempt, kept current while the attempt streams. */
 export function useAttemptMessages(attemptId) {
-  const [messages, setMessages] = useState([]);
-  useEffect(() => {
-    setMessages([]);
-    if (attemptId == null) return undefined;
-    let alive = true;
-    getJson(`/api/attempts/${attemptId}/messages`)
-      .then((m) => alive && setMessages(m))
-      .catch(() => alive && setMessages([]));
-    return () => {
-      alive = false;
-    };
-  }, [attemptId]);
+  const [, redraw] = useReducer((n) => n + 1, 0);
   useEvents((e) => {
-    if (e.type !== 'attempt_messages' || e.attempt_id !== attemptId) return;
-    setMessages((prev) => applyPatch(prev, e));
+    if (e.type === 'attempt_messages' && e.attempt_id === attemptId) redraw();
   });
-  return messages;
+  return logs.get(attemptId) ?? [];
 }
 
-async function getJson(url) {
-  const res = await fetch(url);
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || res.statusText);
-  return body;
-}
 
 function preview(text, max = 60) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();

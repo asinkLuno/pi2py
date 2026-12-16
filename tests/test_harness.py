@@ -120,7 +120,7 @@ async def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]
     assert '"title": "Score"' in proc.requests[1]["instructions"]
     assert h.store.get_run(result.run_id).status == "completed"
     names = sorted(a.name for a in h.artifacts(result.run_id))
-    assert names == ["messages", "messages", "notes.txt", "response", "response"]
+    assert names == ["notes.txt"]
     notes = next(a for a in h.artifacts(result.run_id) if a.name == "notes.txt")
     assert h.read(notes) == b"notes on graphs"
     assert h.runs()[0].id == result.run_id
@@ -293,7 +293,6 @@ async def test_serve_exposes_graph_runs_attempts_and_events(
     h: Harness[State, str, str], tmp_path: Path
 ) -> None:
     import json
-    import urllib.request
 
     h._process = ScriptedProcess(lambda p: f"done {p['input']}")
     work = h.ai("work", "do {inputs}")
@@ -380,7 +379,7 @@ def _streamed_events() -> list[dict[str, Any]]:
     ]
 
 
-async def test_ai_node_streams_tidy_messages_and_stores_them(h: Harness[State, str, str]) -> None:
+async def test_ai_node_streams_tidy_messages(h: Harness[State, str, str]) -> None:
     events: list[dict[str, Any]] = []
     h.on_event = events.append
     h._process = ScriptedProcess(lambda p: f"done {p['input']}", events=_streamed_events())
@@ -388,8 +387,21 @@ async def test_ai_node_streams_tidy_messages_and_stores_them(h: Harness[State, s
     h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
     result = await h.run("x")
 
-    attempt = h.attempts(result.run_id)[0]
-    assert h.messages(attempt.id) == [
+    patches = [
+        {k: v for k, v in e.items() if k in ("op", "index", "field", "delta")}
+        for e in events
+        if e["type"] == "attempt_messages"
+    ]
+    assert patches == [
+        {"op": "set", "index": 0},
+        {"op": "delta", "index": 0, "field": "thinking", "delta": "hm"},
+        {"op": "delta", "index": 0, "field": "text", "delta": "ook"},
+        {"op": "set", "index": 0},
+        {"op": "set", "index": 1},
+    ]
+    # the last `set` per index is what a viewer that applies the patches ends up showing
+    shown = {e["index"]: e["message"] for e in events if e.get("op") == "set"}
+    assert list(shown.values()) == [
         {
             "role": "assistant",
             "model": "prov/m",
@@ -408,41 +420,17 @@ async def test_ai_node_streams_tidy_messages_and_stores_them(h: Harness[State, s
             "durationMs": 12,
         },
     ]
-    patches = [
-        {k: v for k, v in e.items() if k in ("op", "index", "field", "delta")}
-        for e in events
-        if e["type"] == "attempt_messages"
-    ]
-    assert patches == [
-        {"op": "set", "index": 0},
-        {"op": "delta", "index": 0, "field": "thinking", "delta": "hm"},
-        {"op": "delta", "index": 0, "field": "text", "delta": "ook"},
-        {"op": "set", "index": 0},
-        {"op": "set", "index": 1},
-    ]
-    assert "secret" not in json.dumps(h.messages(attempt.id))
-    assert h.messages(h.attempts(result.run_id)[0].id)[1]["content"] == "data"
+    assert "secret" not in json.dumps(shown)
+    assert (result.attempts[0].id, events[0]["attempt_id"]) == (1, 1)
 
 
 async def test_function_node_has_no_messages(h: Harness[State, str, str]) -> None:
+    events: list[dict[str, Any]] = []
+    h.on_event = events.append
     work = h.step(lambda ctx: f"done {ctx.inputs}")
     h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
-    assert h.messages((await h.run("x")).attempts[0].id) == []
-
-
-async def test_messages_endpoint(h: Harness[State, str, str]) -> None:
-    h._process = ScriptedProcess(lambda p: f"done {p['input']}", events=_streamed_events())
-    work = h.ai("work", "do {inputs}")
-    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
-    result = await h.run("x")
-    with h.serve() as (url, _events):
-        with urllib.request.urlopen(  # noqa: ASYNC210
-            f"{url}/api/attempts/{result.attempts[0].id}/messages", timeout=5
-        ) as resp:
-            body = json.load(resp)
-        assert [m["role"] for m in body] == ["assistant", "toolResult"]
-        with pytest.raises(Exception, match="404"):
-            urllib.request.urlopen(f"{url}/api/attempts/99/messages", timeout=5)  # noqa: ASYNC210
+    await h.run("x")
+    assert not [e for e in events if e["type"] == "attempt_messages"]
 
 
 async def test_verbose_run_prints_each_node(h: Harness[State, str, str]) -> None:

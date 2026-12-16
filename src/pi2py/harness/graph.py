@@ -24,7 +24,6 @@ from any node.
 """
 
 import inspect
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -37,7 +36,7 @@ from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings, NodeSettings
 from .db import ArtifactRecord, AttemptRecord, RunRecord, RunStore, dumps, loads
-from .messages import MESSAGES_ARTIFACT, MessageLog
+from .messages import MessageLog
 from .print import HarnessPrinter
 
 if TYPE_CHECKING:
@@ -189,10 +188,6 @@ class NodeContext[StateT = Any, InputT = Any]:
                 patch(log.feed(event))
             result = stream.output
         self.usage = self.usage + result.usage
-        self.artifact("response", result.content, media_type="text/markdown")
-        self.deps.store.save_artifact(
-            self.attempt_id, MESSAGES_ARTIFACT, dumps(log.messages), media_type="application/json"
-        )
         return result
 
 
@@ -519,11 +514,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     def attempts(self, run_id: int) -> list[AttemptRecord]:
         return self.store.list_attempts(run_id)
-
-    def messages(self, attempt_id: int) -> list[dict[str, Any]]:
-        """The tidy messages an AI node exchanged during one attempt (empty for function nodes)."""
-        record = self.store.artifact_named(attempt_id, MESSAGES_ARTIFACT)
-        return json.loads(self.read(record)) if record is not None else []
 
     def lineage(self, run_id: int) -> list[AttemptRecord]:
         """Each node's result and the original attempt it came from (copies resolved)."""
