@@ -32,3 +32,4 @@ target/
 
 # Pi agent local settings
 .pi/
+.harness-cache/

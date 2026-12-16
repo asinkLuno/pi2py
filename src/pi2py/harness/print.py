@@ -102,7 +102,9 @@ class HarnessPrinter:
 
     def _finished(self, event: Mapping[str, Any]) -> None:
         self._stop_live()
-        if event["status"] == "completed":
+        if event["status"] == "skipped":
+            self.console.print(Text(f"· {event['node_id']} skipped (cache)", style="dim"))
+        elif event["status"] == "completed":
             usage = event.get("usage") or {}
             tokens, cost = usage.get("input_tokens") or 0, usage.get("cost") or 0
             spent = f" · {tokens}→{usage.get('output_tokens') or 0} tok" if tokens else ""

@@ -43,7 +43,7 @@ asyncio.run(main())
 | 多轮对话、流式事件、结构化输出、steer / continue、超时控制 | `Agent`（asyncio） | [Agent 用法](docs/agent.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](docs/tools-mcp.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](docs/skills.md) |
-| 把多个 AI 节点与函数节点编成图，带本地可视化 UI | `pi2py.harness.Harness` | [Harness](docs/harness.md) |
+| 把多个 AI 节点与函数节点编成图，带本地可视化 UI 和节点缓存 | `pi2py.harness.Harness` | [Harness](docs/harness.md) |
 | sidecar 如何启动、协议、故障处理 | — | [Sidecar 机制](docs/sidecar.md) |
 
 ## 开发

@@ -9,7 +9,13 @@ import pytest
 from pydantic import BaseModel
 
 from pi2py import McpServer, SidecarCommandError
-from pi2py.harness import Harness, HarnessError, HarnessSettings, NodeContext
+from pi2py.harness import (
+    Harness,
+    HarnessError,
+    HarnessSettings,
+    NodeContext,
+    NodeKey,
+)
 from pi2py.transport import ProcessHandle, Record
 
 USAGE = {"input": 10, "output": 5, "cost": {"total": 0.25}}
@@ -427,3 +433,78 @@ async def test_session_asks_share_one_conversation(h: Harness[State, str, None])
     shared_first, shared_second, plain_first, plain_second = proc.requests
     assert shared_second["messages"][: len(shared_first["messages"])] == shared_first["messages"]
     assert plain_second["messages"] == plain_first["messages"]
+
+
+class DictCache:
+    def __init__(self) -> None:
+        self.saved: dict[str, Any] = {}
+
+    def load(self, key: NodeKey) -> Any:
+        return self.saved.get(key.digest)
+
+    def save(self, key: NodeKey, output: Any) -> None:
+        self.saved[key.digest] = output
+
+
+async def test_cache_skips_nodes_whose_inputs_state_and_model_are_unchanged() -> None:
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        cache=DictCache(),
+        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k"}}),
+    )
+    h._process = ScriptedProcess(lambda p: f"draft of {p['input']}")
+    calls: list[str] = []
+
+    @h.step
+    def collect(ctx: NodeContext[State, None]) -> str:
+        calls.append(ctx.node_id)
+        return "raw notes"
+
+    draft = h.ai("draft", "Write about {inputs}")
+    h.add(h.edge_from(h.start_node).to(collect), h.edge_from(collect).to(draft))
+    h.add(h.edge_from(draft).to(h.end_node))
+
+    first = await h.run(None, state=State(topic="graphs"))
+    second = await h.run(None, state=State(topic="graphs"))
+    await h.run(None, state=State(topic="trees"))
+
+    assert calls == ["collect", "collect"]  # the first and the third run executed it
+    assert [a.status for a in first.attempts] == ["completed", "completed"]
+    assert [(a.node_id, a.status) for a in second.attempts] == [
+        ("collect", "skipped"),
+        ("draft", "skipped"),
+    ]
+    assert second.output == first.output == "draft of Write about raw notes"
+    assert len(h._process.requests) == 2  # one model call per cache miss
+
+
+def test_node_key_covers_node_inputs_state_and_model() -> None:
+    base = NodeKey("draft", "raw notes", State(topic="graphs"), "prov/m")
+    assert base.digest == NodeKey("draft", "raw notes", State(topic="graphs"), "prov/m").digest
+    assert base.digest != NodeKey("draft", "raw notes", State(topic="trees"), "prov/m").digest
+    assert base.digest != NodeKey("draft", "other", State(topic="graphs"), "prov/m").digest
+    assert base.digest != NodeKey("polish", "raw notes", State(topic="graphs"), "prov/m").digest
+    assert base.digest != NodeKey("draft", "raw notes", State(topic="graphs"), "prov/x").digest
+
+
+async def test_verbose_run_prints_a_skipped_node(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from pi2py.harness.print import HarnessPrinter
+
+    cache = DictCache()
+    cache.save(NodeKey("work", "x", None, "prov/m"), "done x")
+    h = Harness(
+        state_type=None, output_type=str, cache=cache, settings=HarnessSettings(model="prov/m")
+    )
+    h._process = ScriptedProcess(lambda p: f"done {p['input']}")
+    work = h.ai("work", "do {inputs}")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    console = Console(record=True, width=120, force_terminal=False)
+    with HarnessPrinter(h, console=console).installed(True):
+        result = await h.run("x")
+    text = console.export_text()
+    assert "· work skipped (cache)" in text
+    assert result.output == "done x"
+    assert h._process.requests == []  # the model was never asked

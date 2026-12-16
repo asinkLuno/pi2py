@@ -20,14 +20,17 @@ and every execution is an attempt.
     result = await h.run(state=State(topic="graphs"))
 
 Each run is kept in memory with its attempts (``h.runs()``, ``h.serve()``); the
-harness stores nothing on disk.
+harness stores nothing on disk unless you hand it a :class:`Cache`, which lets a
+node whose node id, inputs, state and model were all seen before be skipped.
 """
 
 import inspect
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel
 from pydantic_graph import EndMarker, Graph, GraphBuilder, Step, StepContext
@@ -46,7 +49,7 @@ if TYPE_CHECKING:
     from pi2py.harness.server import HarnessServer
     from pi2py.model import Provider
 
-__all__ = ("Attempt", "Harness", "HarnessError", "NodeContext", "Run", "Usage")
+__all__ = ("Attempt", "Cache", "Harness", "HarnessError", "NodeContext", "NodeKey", "Run", "Usage")
 
 type AnyStep = Step[Any, Any, Any, Any]
 type NodeFn = Callable[..., Any]
@@ -61,6 +64,47 @@ class HarnessError(Exception):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def jsonable(value: Any) -> Any:
+    """Pydantic models as plain JSON data; anything else unchanged."""
+    return value.model_dump(mode="json") if isinstance(value, BaseModel) else value
+
+
+@dataclass(frozen=True)
+class NodeKey:
+    """What decides a node's output: the node, its inputs, the state and the model."""
+
+    node_id: str
+    inputs: Any
+    state: Any
+    model: str | None
+
+    @property
+    def digest(self) -> str:
+        payload = json.dumps(
+            {
+                "node": self.node_id,
+                "inputs": jsonable(self.inputs),
+                "state": jsonable(self.state),
+                "model": self.model,
+            },
+            sort_keys=True,
+            default=str,
+        )
+        return sha256(payload.encode()).hexdigest()
+
+
+class Cache(Protocol):
+    """A store of node outputs keyed by :class:`NodeKey`.
+
+    ``load`` returns the output saved under ``key`` or ``None`` for a miss; a
+    node whose output is ``None`` is never cached.
+    """
+
+    def load(self, key: NodeKey) -> Any: ...
+
+    def save(self, key: NodeKey, output: Any) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -208,12 +252,15 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         name: str = "graph",
         settings: HarnessSettings | None = None,
         process: ProcessHandle | None = None,
+        cache: Cache | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        """``on_event`` receives a dict for every attempt start/finish and run finish
-        (see :meth:`serve`)."""
+        """``cache`` short-circuits a node whose :class:`NodeKey` was saved before (the
+        attempt is then recorded as ``skipped``); ``on_event`` receives a dict for every
+        attempt start/finish and run finish (see :meth:`serve`)."""
         self.name = name
         self.on_event = on_event
+        self._cache = cache
         self.settings = settings or HarnessSettings()
         self.state_type: type[StateT] = state_type or cast("type[StateT]", type(None))
         self._builder = GraphBuilder(
@@ -304,10 +351,18 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     def _recorded(
         self, node_id: str, fn: NodeFn, model: str | None
     ) -> Callable[[StepContext[Any, RunDeps, Any]], Any]:
+        cache = self._cache
+
         async def inner(ctx: StepContext[Any, RunDeps, Any]) -> Any:
             deps = ctx.deps
             attempt = deps.run.start(node_id, ctx.inputs, model)
             deps.emit({"type": "attempt_started", **asdict(attempt)})
+            key = NodeKey(node_id, ctx.inputs, ctx.state, model)
+            cached = cache.load(key) if cache is not None else None
+            if cached is not None:
+                skipped = deps.run.finish(attempt, status="skipped", output=cached)
+                deps.emit({"type": "attempt_finished", **asdict(skipped)})
+                return cached
             node_ctx = NodeContext(ctx.state, ctx.inputs, deps, node_id, attempt.seq)
             try:
                 out = fn(node_ctx)
@@ -322,6 +377,8 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 attempt, status="completed", output=out, usage=node_ctx.usage.as_dict()
             )
             deps.emit({"type": "attempt_finished", **asdict(done)})
+            if cache is not None and out is not None:
+                cache.save(key, out)
             return out
 
         return inner

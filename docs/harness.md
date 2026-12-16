@@ -115,6 +115,37 @@ run.attempts  # 一次 run 里的每次节点尝试（按 seq）：节点、状�
 
 记录只在内存里，harness 不写任何文件。
 
+## 节点缓存
+
+给 `Harness` 传 `cache=`，节点就按 **节点 id、输入、状态、模型** 命中缓存：命中时不执行节点、不调模型，这次尝试记为 `skipped`，终端打印 `· draft skipped (cache)`，网页端显示为灰色。缓存怎么存由你决定，实现 `load` / `save` 两个方法（`Cache` 协议）即可：
+
+```python
+import json
+from pathlib import Path
+
+from pi2py.harness import Cache, NodeKey
+
+
+class FileCache:
+    """一个节点键一个 JSON 文件。"""
+
+    def __init__(self, dir: Path) -> None:
+        self.dir = dir
+
+    def load(self, key: NodeKey):  # 返回 None 表示未命中；输出为 None 的节点不缓存
+        path = self.dir / f"{key.digest}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def save(self, key: NodeKey, output) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / f"{key.digest}.json").write_text(json.dumps(output), encoding="utf-8")
+
+
+h = Harness(state_type=State, output_type=str, cache=FileCache(Path(".cache")))
+```
+
+完整示例见 `examples/harness_demo.py`。
+
 ## 可视化
 
 ```python

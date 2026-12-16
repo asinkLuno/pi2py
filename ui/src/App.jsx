@@ -11,12 +11,14 @@ mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' });
 const STATUS = {
   running: { color: 'processing', text: '运行中' },
   completed: { color: 'success', text: '完成' },
+  skipped: { color: 'default', text: '跳过' },
   error: { color: 'error', text: '失败' },
 };
 
 const NODE_STYLE = {
   running: 'fill:#1677ff,stroke:#0958d9,color:#fff,stroke-width:3px',
   completed: 'fill:#f6ffed,stroke:#52c41a,color:#135200',
+  skipped: 'fill:#fafafa,stroke:#d9d9d9,color:#8c8c8c',
   error: 'fill:#fff2f0,stroke:#ff4d4f,color:#a8071a',
 };
 
@@ -206,7 +208,8 @@ export default function App() {
                   <MessageList messages={messages} />
                 ) : attempt.status === 'running' ? null : (
                   <Paragraph type="secondary">
-                    函数节点没有 AI 消息。输出：<Text code>{preview(attempt.output, 160) || '—'}</Text>
+                    {attempt.status === 'skipped' ? '缓存命中，未调用模型。' : '函数节点没有 AI 消息。'}
+                    输出：<Text code>{preview(attempt.output, 160) || '—'}</Text>
                   </Paragraph>
                 )}
               </>

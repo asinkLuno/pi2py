@@ -75,7 +75,8 @@ await agent.reset()
 记录只在内存里，不接数据库：`Harness._runs` 是 `Run` 列表，`h.run()` 返回同一个对象，`h.runs()` 列出全部。
 
 - `Run`：`id, created_at, status(running|completed|failed), output, error, attempts`；`run.start(node_id, inputs, model)` 追加一次尝试，`run.finish(attempt, **changes)` 原地换成完成的记录。
-- `Attempt`（frozen）：`seq, node_id, status(running|completed|error), inputs, model, started_at, output, error, usage, finished_at`；身份是 `(run_id, seq)`，事件和 UI 都用这个键。
+- `Attempt`（frozen）：`seq, node_id, status(running|completed|skipped|error), inputs, model, started_at, output, error, usage, finished_at`；身份是 `(run_id, seq)`，事件和 UI 都用这个键。
+- 可选的 `Cache`（Protocol：`load(key) -> Any | None`、`save(key, output)`）：`_recorded` 在 `attempt_started` 之后按 `NodeKey(node_id, inputs, state, model).digest` 查缓存，命中则这次尝试记为 `skipped`，不执行节点。
 - 每次开始/完成都经 `RunDeps.emit` 发事件：`attempt_started` / `attempt_finished` 是当时的 `asdict(attempt)` 加 `run_id`；`run_finished` 带最终状态。
 
 ## 5. 图编排（`pi2py.harness.graph`）
