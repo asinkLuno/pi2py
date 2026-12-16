@@ -1,16 +1,15 @@
----
-title: Prefer Protocol Over Abstract Base Classes
-impact: MEDIUM
-impactDescription: Structural typing without inheritance requirements
-tags: [oop, protocol, typing, duck-typing]
----
+______________________________________________________________________
+
+## title: Prefer Protocol Over Abstract Base Classes impact: MEDIUM impactDescription: Structural typing without inheritance requirements tags: [oop, protocol, typing, duck-typing]
 
 # Prefer Protocol Over Abstract Base Classes [MEDIUM]
 
 ## Description
+
 `Protocol` enables structural subtyping (duck typing with static type checking). Unlike abstract base classes (ABC), classes don't need to explicitly inherit from a Protocol—they just need to implement the required methods. This provides flexibility while maintaining type safety.
 
 ## Bad Example
+
 ```python
 from abc import ABC, abstractmethod
 
@@ -34,6 +33,7 @@ def save(obj: Serializable) -> None:  # Only accepts Serializable subclasses
 ```
 
 ## Good Example
+
 ```python
 from typing import Protocol
 
@@ -76,6 +76,7 @@ if isinstance(resource, Closable):
 ```
 
 ## When ABC Is the Right Choice
+
 Protocol is not a universal replacement for ABC. Reach for an ABC when you want to
 **share concrete implementation** with subclasses or **force** them to override specific
 methods (the Template Method pattern):
@@ -109,6 +110,7 @@ Rule of thumb: **Protocol** for "any type with this shape qualifies" (no inherit
 **ABC** for "share this base behavior and require these overrides".
 
 ## Notes
+
 - Protocols work at type-check time; use `@runtime_checkable` for `isinstance()` checks
 - `@runtime_checkable` `isinstance()` only verifies that the **methods exist by name**—it does not check signatures or return types, so it can report a false match. Use it as a coarse guard, not a guarantee.
 - Prefer Protocol for interfaces that external code might implement
@@ -116,5 +118,6 @@ Rule of thumb: **Protocol** for "any type with this shape qualifies" (no inherit
 - Protocol supports properties, class methods, and attributes
 
 ## References
+
 - [Python Docs - typing.Protocol](https://docs.python.org/3/library/typing.html#typing.Protocol)
 - [PEP 544 - Protocols: Structural subtyping](https://peps.python.org/pep-0544/)

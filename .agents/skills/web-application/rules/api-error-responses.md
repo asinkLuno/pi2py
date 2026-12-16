@@ -1,16 +1,15 @@
----
-title: Map Domain Errors to HTTP Responses in Exception Handlers
-impact: HIGH
-impactDescription: Correct status codes and one error shape, no leaked internals
-tags: [api, errors, exception-handlers, status-codes, fastapi]
----
+______________________________________________________________________
+
+## title: Map Domain Errors to HTTP Responses in Exception Handlers impact: HIGH impactDescription: Correct status codes and one error shape, no leaked internals tags: [api, errors, exception-handlers, status-codes, fastapi]
 
 # Map Domain Errors to HTTP Responses in Exception Handlers [HIGH]
 
 ## Description
+
 Services should raise domain exceptions (`NotFoundError`, `ConflictError`) and know nothing about HTTP; one place maps them to status codes. Common anti-patterns: returning `200` with `{"error": ...}`, so clients and monitoring see success; catching `Exception` and returning `str(exc)`, which leaks SQL and file paths; and raising `HTTPException` deep inside services. Register exception handlers for domain errors, use precise status codes, and let unexpected exceptions propagate to a logged 500.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/users")
 
@@ -28,6 +27,7 @@ async def create_user(body: UserCreate, session: SessionDep) -> dict[str, Any]:
 ```
 
 ## Good Example
+
 ```python
 # app/errors.py: domain errors with client-safe messages
 from fastapi import FastAPI, Request, status
@@ -82,6 +82,7 @@ async def create_user(body: UserCreate, session: SessionDep) -> UserRead:
 ```
 
 ## Notes
+
 - Keep FastAPI's `{"detail": ...}` shape for every error so domain errors, `HTTPException`, and 422 validation errors look alike to clients. If you adopt RFC 9457 Problem Details, also override the handlers for `HTTPException` and `RequestValidationError`.
 - `HTTPException` belongs in the HTTP layer: routes and dependencies such as `get_current_user` raising 401.
 - Messages of domain exceptions are shown to clients; write them for clients and keep internal detail in the exception chain and logs.
@@ -91,5 +92,6 @@ async def create_user(body: UserCreate, session: SessionDep) -> UserRead:
 - Status codes: 201 created, 204 no content, 401 not authenticated (with `WWW-Authenticate`), 403 authenticated but not allowed, 404 missing or not visible (see `sec-object-authorization`), 409 conflict, 422 invalid input, 429 rate limited, 502/503 upstream failure.
 
 ## References
+
 - [FastAPI - Handling Errors](https://fastapi.tiangolo.com/tutorial/handling-errors/)
 - [RFC 9457 - Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457)

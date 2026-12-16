@@ -1,16 +1,15 @@
----
-title: Liskov Substitution Principle
-impact: HIGH
-impactDescription: Subtypes honor the contract of their abstractions
-tags: [design, solid, lsp, inheritance, protocol]
----
+______________________________________________________________________
+
+## title: Liskov Substitution Principle impact: HIGH impactDescription: Subtypes honor the contract of their abstractions tags: [design, solid, lsp, inheritance, protocol]
 
 # Liskov Substitution Principle [HIGH]
 
 ## Description
+
 Objects of a subtype must be substitutable for objects of the base type without breaking program correctness. If code works with an abstraction, every concrete implementation must honor the same behavioral contract—same preconditions, same postconditions, and no surprising exceptions. Violations often appear as subclasses that weaken guarantees or strengthen requirements.
 
 ## Bad Example
+
 ```python
 class Bird:
     def fly(self) -> None:
@@ -29,6 +28,7 @@ migrate([Sparrow(), Penguin()])  # Runtime error
 ```
 
 ## Good Example
+
 ```python
 from typing import Protocol
 
@@ -55,6 +55,7 @@ relocate([FlyingBird(), Penguin()])
 ```
 
 ## Notes
+
 - Subclasses must not raise exceptions that the base contract does not allow
 - Tightening input validation (e.g., rejecting values the parent accepts) is an LSP violation
 - Prefer composition and role-specific `Protocol`s over inheritance when subtypes diverge in behavior
@@ -62,5 +63,6 @@ relocate([FlyingBird(), Penguin()])
 - The classic Rectangle/Square problem is another LSP violation: a Square subclass that rejects independent width/height changes breaks Rectangle callers
 
 ## References
+
 - [SOLID - Liskov Substitution Principle](https://en.wikipedia.org/wiki/Liskov_substitution_principle)
 - [Liskov Substitution Principle (Robert C. Martin)](https://objectmentor.com/resources/articles/lsp.pdf)

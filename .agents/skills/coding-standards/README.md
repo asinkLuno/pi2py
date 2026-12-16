@@ -39,9 +39,11 @@ skills/coding-standards/
 ## Rules
 
 ### Error Handling (CRITICAL)
+
 - `error-no-silent-exceptions` - Never swallow exceptions
 
 ### Performance Optimization (CRITICAL)
+
 - `perf-list-comprehension` - Prefer list comprehensions over loops
 - `perf-generator-expression` - Use generators for large datasets
 - `perf-dict-get` - Use dict.get() for efficient default values
@@ -49,12 +51,14 @@ skills/coding-standards/
 - `perf-str-join` - Use join for string concatenation
 
 ### Async Processing (HIGH)
+
 - `async-gather` - Use asyncio.gather for independent tasks
 - `async-create-task` - Proper background task creation
 - `async-context-manager` - Resource management with async with
 - `async-semaphore` - Limit concurrency with semaphores
 
 ### Design Principles (HIGH)
+
 - `design-philosophy` - DRY, YAGNI, KISS principles
 - `design-single-responsibility` - Single Responsibility Principle
 - `design-dependency-injection` - Loose coupling with dependency injection
@@ -66,13 +70,16 @@ skills/coding-standards/
 - `design-early-return` - Reduce nesting with early returns
 
 ### Documentation (HIGH)
+
 - `doc-docstring` - Document public APIs with Google style docstrings
 - `doc-type-hints` - Require type hints for public APIs
 
 ### Data Validation (HIGH)
+
 - `validation-pydantic` - Use Pydantic for boundary data validation
 
 ### Object-Oriented Programming (MEDIUM)
+
 - `oop-composition-over-inheritance` - Prefer composition over inheritance
 - `oop-dataclass` - Use dataclass for data containers
 - `oop-protocol` - Prefer Protocol over abstract base classes
@@ -85,6 +92,7 @@ This skill is automatically applied when working with Python files (`**/*.py`) a
 ## Rule Format
 
 Each rule follows a consistent format:
+
 - **Frontmatter**: title, impact level, tags
 - **Description**: Why this rule matters
 - **Bad Example**: Code to avoid
@@ -95,7 +103,8 @@ Each rule follows a consistent format:
 ## Contributing
 
 To add a new rule:
+
 1. Copy `rules/_template.md`
-2. Use the appropriate prefix (`error-`, `perf-`, `async-`, `design-`, `solid-`, `doc-`, `validation-`, `oop-`)
-3. Follow the existing format
-4. Update `_sections.md` and `SKILL.md`
+1. Use the appropriate prefix (`error-`, `perf-`, `async-`, `design-`, `solid-`, `doc-`, `validation-`, `oop-`)
+1. Follow the existing format
+1. Update `_sections.md` and `SKILL.md`

@@ -1,16 +1,15 @@
----
-title: Change the Schema with Alembic Migrations
-impact: CRITICAL
-impactDescription: Reviewable schema changes instead of silent drift between environments
-tags: [database, alembic, migrations, schema, deployment]
----
+______________________________________________________________________
+
+## title: Change the Schema with Alembic Migrations impact: CRITICAL impactDescription: Reviewable schema changes instead of silent drift between environments tags: [database, alembic, migrations, schema, deployment]
 
 # Change the Schema with Alembic Migrations [CRITICAL]
 
 ## Description
+
 `Base.metadata.create_all()` only creates missing tables. It never adds a column, changes a type, or adds an index, so development, CI, and production drift apart without an error, and calling it at startup makes every worker race to change the schema. Manage the schema with Alembic: autogenerate a revision from model changes, review it, commit it with the code, and run `alembic upgrade head` as a deploy step.
 
 ## Bad Example
+
 ```python
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -27,6 +26,7 @@ async with engine.begin() as conn:
 ```
 
 ## Good Example
+
 ```python
 # app/models.py: deterministic constraint names so migrations can alter them
 NAMING_CONVENTION = {
@@ -62,6 +62,7 @@ alembic check          # CI: fails when models have changes without a migration
 ```
 
 ## Notes
+
 - Autogenerate produces a draft. It sees a renamed column as drop plus add (data loss) and misses some type and server default changes; read every revision before committing it.
 - Keep migrations compatible with the code that is still running during a deploy: add a nullable column, backfill it, and add `NOT NULL` in a later release (expand, migrate, contract).
 - On large PostgreSQL tables, create indexes with `op.create_index(..., postgresql_concurrently=True)` inside `with op.get_context().autocommit_block():` to avoid locking writes.
@@ -69,6 +70,7 @@ alembic check          # CI: fails when models have changes without a migration
 - Do not let several app replicas run `upgrade` at startup; run it once per deploy as a separate job.
 
 ## References
+
 - [Alembic - Tutorial](https://alembic.sqlalchemy.org/en/latest/tutorial.html)
 - [Alembic - Auto Generating Migrations](https://alembic.sqlalchemy.org/en/latest/autogenerate.html)
 - [Alembic - The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)

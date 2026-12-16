@@ -1,16 +1,15 @@
----
-title: Reduce Nesting with Early Returns
-impact: HIGH
-impactDescription: Improved readability and reduced cognitive load
-tags: [design, readability, control-flow, guard-clause]
----
+______________________________________________________________________
+
+## title: Reduce Nesting with Early Returns impact: HIGH impactDescription: Improved readability and reduced cognitive load tags: [design, readability, control-flow, guard-clause]
 
 # Reduce Nesting with Early Returns [HIGH]
 
 ## Description
+
 Deeply nested code increases cognitive load and makes logic harder to follow. Using early returns (guard clauses) handles edge cases upfront, keeping the main logic flat and readable.
 
 ## Bad Example
+
 ```python
 def process_order(order: Order | None) -> Result:
     if order is not None:
@@ -32,6 +31,7 @@ def process_order(order: Order | None) -> Result:
 ```
 
 ## Good Example
+
 ```python
 def process_order(order: Order | None) -> Result:
     # Guard clauses handle edge cases first
@@ -69,10 +69,12 @@ def process_items(items: list[Item]) -> list[Result]:
 ```
 
 ## Notes
+
 - Each guard clause should handle one specific condition
 - Order guards from most likely to least likely for minor performance gains
 - Use `continue` in loops for the same flat structure
 - Consider extracting complex guard conditions into well-named functions
 
 ## References
+
 - [Refactoring: Replace Nested Conditional with Guard Clauses](https://refactoring.com/catalog/replaceNestedConditionalWithGuardClauses.html)

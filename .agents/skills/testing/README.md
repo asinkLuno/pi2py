@@ -40,22 +40,26 @@ skills/testing/
 ## Rules
 
 ### Mocking (CRITICAL)
+
 - `mock-boundaries` - Mock external boundaries, not internal logic
 - `mock-autospec` - Use autospec to keep mocks faithful to real signatures
 - `mock-monkeypatch` - Use monkeypatch for env vars and attributes
 
 ### Test Structure (HIGH)
+
 - `struct-aaa-pattern` - Structure tests as Arrange-Act-Assert
 - `struct-test-naming` - Name tests after the behavior they verify
 - `struct-one-behavior` - Test one behavior per test
 - `struct-no-logic` - Keep conditionals and loops out of tests
 
 ### Fixtures (HIGH)
+
 - `fixture-scope` - Use the narrowest fixture scope that works
 - `fixture-conftest` - Place fixtures in the nearest conftest.py
 - `fixture-factory` - Use factory fixtures for varied test data
 
 ### Parametrization (MEDIUM)
+
 - `param-parametrize` - Replace duplicated tests with parametrize
 - `param-ids` - Give parametrized cases readable ids
 

@@ -167,7 +167,6 @@ class NodeContext[StateT = Any, InputT = Any]:
         """Send a progress event about this attempt to ``harness.on_event`` (and the web UI)."""
         self.deps.emit({"type": "attempt_event", "node_id": self.node_id, **event})
 
-
     async def ask(
         self,
         prompt: str,
@@ -463,6 +462,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         """
         run_id = self.store.create_run(self.name, inputs)
         return await self._execute(run_id, state, inputs, first=None, verbose=verbose)
+
     async def rerun(
         self,
         run_id: int,

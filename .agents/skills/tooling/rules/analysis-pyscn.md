@@ -1,16 +1,15 @@
----
-title: Code Quality Analysis with pyscn
-impact: HIGH
-impactDescription: Automated code quality assessment
-tags: [pyscn, analysis, complexity, dead-code, dependencies]
----
+______________________________________________________________________
+
+## title: Code Quality Analysis with pyscn impact: HIGH impactDescription: Automated code quality assessment tags: [pyscn, analysis, complexity, dead-code, dependencies]
 
 # Code Quality Analysis with pyscn [HIGH]
 
 ## Description
+
 Use pyscn for structural code analysis. It detects dead code, duplicate code, circular dependencies, and excessive complexity. Built with Go + tree-sitter for extreme speed (100,000+ lines/sec), ideal for AI-assisted development workflows.
 
 ## Bad Example
+
 ```bash
 # No automated quality analysis
 # Issues accumulate silently:
@@ -21,6 +20,7 @@ Use pyscn for structural code analysis. It detects dead code, duplicate code, ci
 ```
 
 ## Good Example
+
 ```bash
 # Install
 uvx pyscn analyze .          # Run without installing
@@ -83,10 +83,12 @@ claude mcp add pyscn -- uvx pyscn-mcp
 ```
 
 ## Notes
+
 - Use `pyscn check` in CI for quality gates
 - Clone detection uses LSH acceleration for large codebases
 - Complexity threshold of 10-15 is recommended
 - Run after major refactoring to catch dead code
 
 ## References
+
 - [pyscn GitHub](https://github.com/ludo-technologies/pyscn)

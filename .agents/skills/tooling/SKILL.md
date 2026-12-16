@@ -1,12 +1,15 @@
----
+______________________________________________________________________
+
 name: tooling
 description: Python development tooling configuration and best practices for ruff, mypy, pytest, pyscn, and uv. Use when setting up a Python project, configuring linters, formatters, type checkers, or test frameworks, or when editing pyproject.toml or tool config files.
 paths:
-  - "**/*.py"
-  - "pyproject.toml"
-  - "mypy.ini"
-  - "ruff.toml"
----
+
+- "\*\*/\*.py"
+- "pyproject.toml"
+- "mypy.ini"
+- "ruff.toml"
+
+______________________________________________________________________
 
 # Python Tooling
 
@@ -27,6 +30,7 @@ Integrating these into CI/CD reduces code review burden and maintains consistent
 ## Categories
 
 ### Analysis [HIGH]
+
 Structural code analysis for quality assessment.
 
 | Rule | Description |
@@ -34,6 +38,7 @@ Structural code analysis for quality assessment.
 | [analysis-pyscn](rules/analysis-pyscn.md) | Dead code, clones, dependencies, complexity with pyscn |
 
 ### Linting [CRITICAL]
+
 Static code analysis with ruff for consistent, high-quality code.
 
 | Rule | Description |
@@ -41,6 +46,7 @@ Static code analysis with ruff for consistent, high-quality code.
 | [lint-ruff](rules/lint-ruff.md) | Fast, comprehensive linting with ruff |
 
 ### Type Checking [HIGH]
+
 Static type checking with mypy for type safety and better IDE support.
 
 | Rule | Description |
@@ -48,6 +54,7 @@ Static type checking with mypy for type safety and better IDE support.
 | [type-mypy](rules/type-mypy.md) | Static type checking with mypy |
 
 ### Formatting [HIGH]
+
 Consistent code formatting with ruff format and import sorting.
 
 | Rule | Description |
@@ -55,6 +62,7 @@ Consistent code formatting with ruff format and import sorting.
 | [fmt-ruff](rules/fmt-ruff.md) | Code formatting and import sorting with ruff |
 
 ### Testing [HIGH]
+
 Test framework configuration with pytest for reliable testing.
 
 | Rule | Description |
@@ -62,6 +70,7 @@ Test framework configuration with pytest for reliable testing.
 | [test-pytest](rules/test-pytest.md) | Testing with pytest, fixtures, and coverage |
 
 ### Package Management [MEDIUM]
+
 Modern Python packaging with uv and pyproject.toml.
 
 | Rule | Description |
@@ -72,6 +81,7 @@ Modern Python packaging with uv and pyproject.toml.
 ## Quick Reference
 
 ### Minimal pyproject.toml
+
 ```toml
 [project]
 name = "myproject"
@@ -105,6 +115,7 @@ max_complexity = 15
 ```
 
 ### Common Commands
+
 ```bash
 # Analysis
 pyscn analyze .                 # Full quality analysis

@@ -1,16 +1,15 @@
----
-title: Use Dataclass for Data Containers
-impact: MEDIUM
-impactDescription: Less boilerplate, better semantics
-tags: [oop, dataclass, data-structures, boilerplate]
----
+______________________________________________________________________
+
+## title: Use Dataclass for Data Containers impact: MEDIUM impactDescription: Less boilerplate, better semantics tags: [oop, dataclass, data-structures, boilerplate]
 
 # Use Dataclass for Data Containers [MEDIUM]
 
 ## Description
+
 For classes that primarily hold data, `@dataclass` automatically generates `__init__`, `__repr__`, `__eq__`, and other methods. This reduces boilerplate, prevents bugs, and makes intent clear.
 
 ## Bad Example
+
 ```python
 class User:
     def __init__(self, name: str, email: str, age: int) -> None:
@@ -31,6 +30,7 @@ class User:
 ```
 
 ## Good Example
+
 ```python
 from dataclasses import dataclass, field
 
@@ -72,6 +72,7 @@ class Coordinate:
 ```
 
 ## Notes
+
 - A mutable literal default (`items: list = []`) raises `ValueError: mutable default ... is not allowed` at class-definition time. Always use `field(default_factory=list)`—this also avoids the shared-mutable-default bug that plagues plain functions.
 - Use `frozen=True` for immutable objects: it makes instances read-only and auto-generates `__hash__`, so they work as dict keys and set members without writing `__hash__` by hand.
 - Use `slots=True` (passing `slots=True` to `@dataclass` is Python 3.10+) for memory efficiency with many instances
@@ -80,5 +81,6 @@ class Coordinate:
 - Consider `attrs` for more features beyond what dataclasses provide
 
 ## References
+
 - [Python Docs - dataclasses](https://docs.python.org/3/library/dataclasses.html)
 - [PEP 557 - Data Classes](https://peps.python.org/pep-0557/)

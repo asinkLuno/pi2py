@@ -1,12 +1,15 @@
----
+______________________________________________________________________
+
 name: coding-standards
 description: Python coding standards and best practices covering error handling, performance optimization, async patterns, SOLID design principles, documentation, data validation, and object-oriented programming. Use when writing, reviewing, or refactoring Python code, or when the user asks about Python style, design, or best practices.
 paths:
-  - "**/*.py"
-  - "pyproject.toml"
-  - "setup.py"
-  - "requirements*.txt"
----
+
+- "\*\*/\*.py"
+- "pyproject.toml"
+- "setup.py"
+- "requirements\*.txt"
+
+______________________________________________________________________
 
 # Python Coding Standards
 
@@ -15,6 +18,7 @@ A comprehensive collection of Python coding standards and best practices. Design
 ## Categories
 
 ### Error Handling [CRITICAL]
+
 Prevent failures from being hidden or reported as successful outcomes.
 
 | Rule | Description |
@@ -22,6 +26,7 @@ Prevent failures from being hidden or reported as successful outcomes.
 | [error-no-silent-exceptions](rules/error-no-silent-exceptions.md) | Never swallow exceptions |
 
 ### Performance Optimization [CRITICAL]
+
 Apply Python optimization patterns to improve processing speed and memory efficiency.
 
 | Rule | Description |
@@ -33,6 +38,7 @@ Apply Python optimization patterns to improve processing speed and memory effici
 | [perf-str-join](rules/perf-str-join.md) | Use join for string concatenation (O(n) vs O(n²)) |
 
 ### Async Processing [HIGH]
+
 Efficient asynchronous programming patterns using asyncio.
 
 | Rule | Description |
@@ -43,6 +49,7 @@ Efficient asynchronous programming patterns using asyncio.
 | [async-semaphore](rules/async-semaphore.md) | Limit concurrency with semaphores |
 
 ### Design Principles [HIGH]
+
 Software design principles for maintainability and extensibility.
 
 | Rule | Description |
@@ -58,6 +65,7 @@ Software design principles for maintainability and extensibility.
 | [design-early-return](rules/design-early-return.md) | Reduce nesting with early returns |
 
 ### Documentation [HIGH]
+
 Documentation standards for public API clarity and machine-checkable contracts.
 
 | Rule | Description |
@@ -66,6 +74,7 @@ Documentation standards for public API clarity and machine-checkable contracts.
 | [doc-type-hints](rules/doc-type-hints.md) | Require type hints for public APIs |
 
 ### Data Validation [HIGH]
+
 Validation patterns for data crossing trust boundaries.
 
 | Rule | Description |
@@ -73,6 +82,7 @@ Validation patterns for data crossing trust boundaries.
 | [validation-pydantic](rules/validation-pydantic.md) | Use Pydantic for boundary data validation |
 
 ### Object-Oriented Programming [MEDIUM]
+
 Best practices for Pythonic object-oriented programming.
 
 | Rule | Description |
@@ -85,6 +95,7 @@ Best practices for Pythonic object-oriented programming.
 ## Quick Reference
 
 ### Error Handling
+
 ```python
 try:
     config = parse_config(path)
@@ -106,6 +117,7 @@ if __name__ == "__main__":
 ```
 
 ### Performance Patterns
+
 ```python
 # List comprehension (not loops)
 result = [x * 2 for x in items]
@@ -125,6 +137,7 @@ result = ",".join(values)
 ```
 
 ### Async Patterns
+
 ```python
 # Concurrent execution
 results = await asyncio.gather(task1(), task2(), task3())
@@ -141,6 +154,7 @@ async with semaphore:
 ```
 
 ### Design Patterns
+
 ```python
 # Dependency injection (not module-level singletons)
 class Service:
@@ -167,6 +181,7 @@ def process(data: Data | None) -> Result:
 ```
 
 ### Documentation Patterns
+
 ```python
 def create_user(email: str, name: str) -> User:
     """Create a user account.
@@ -182,6 +197,7 @@ def create_user(email: str, name: str) -> User:
 ```
 
 ### Validation Patterns
+
 ```python
 from pydantic import BaseModel, EmailStr, Field
 
@@ -191,6 +207,7 @@ class CreateUserRequest(BaseModel):
 ```
 
 ### OOP Patterns
+
 ```python
 # Dataclass
 @dataclass

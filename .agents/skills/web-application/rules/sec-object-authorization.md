@@ -1,16 +1,15 @@
----
-title: Authorize Access to Every Object, Not Just the Endpoint
-impact: CRITICAL
-impactDescription: Editing an ID in the URL cannot reach another user's data (IDOR)
-tags: [security, authorization, idor, bola, multi-tenancy]
----
+______________________________________________________________________
+
+## title: Authorize Access to Every Object, Not Just the Endpoint impact: CRITICAL impactDescription: Editing an ID in the URL cannot reach another user's data (IDOR) tags: [security, authorization, idor, bola, multi-tenancy]
 
 # Authorize Access to Every Object, Not Just the Endpoint [CRITICAL]
 
 ## Description
+
 Authentication says who the caller is; authorization decides whether they may touch this record. Broken object level authorization, number one in the OWASP API Security Top 10, happens when `/invoices/{invoice_id}` loads the row by primary key and returns it to any logged-in user. Scope every query by owner or tenant in the statement that loads the object, answer 404 for objects the caller may not see, and require authentication at the router level so new endpoints are protected by default.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/invoices")
 
@@ -32,6 +31,7 @@ async def delete_invoice(
 ```
 
 ## Good Example
+
 ```python
 router = APIRouter(prefix="/invoices", dependencies=[Depends(get_current_user)])
 
@@ -67,6 +67,7 @@ async def delete_invoice(
 ```
 
 ## Notes
+
 - `APIRouter(dependencies=[Depends(get_current_user)])` makes "authenticated" the default for the router. FastAPI caches a dependency within a request, so endpoints that also take `CurrentUser` do not decode the token twice.
 - Express roles as dependencies (`require_admin(user: CurrentUser) -> User` raising 403) and still scope data queries by owner or tenant.
 - In multi-tenant apps, take `tenant_id` from the authenticated principal, never from a header, query parameter, or request body.
@@ -75,5 +76,6 @@ async def delete_invoice(
 - Write a test per endpoint asserting that another user's ID returns 404 (see `test-dependency-overrides`).
 
 ## References
+
 - [OWASP API1:2023 - Broken Object Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/)
 - [FastAPI - Dependencies in path operation decorators](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-in-path-operation-decorators/)

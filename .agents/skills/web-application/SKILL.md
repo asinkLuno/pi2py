@@ -1,13 +1,16 @@
----
+______________________________________________________________________
+
 name: web-application
 description: FastAPI web application best practices covering authentication and authorization, SQLAlchemy 2.0 async sessions, transactions, eager loading, and Alembic migrations, non-blocking I/O and shared HTTP clients, request/response schemas, error responses, pagination, typed settings, app factory and lifespan, request-ID logging, and endpoint testing. Use when building, reviewing, or refactoring a FastAPI backend or REST API, or code that touches SQLAlchemy, Alembic, authentication, or HTTP endpoints. Not for Django or Flask projects.
 paths:
-  - "alembic.ini"
-  - "**/alembic/**"
-  - "**/migrations/**"
-  - "**/routers/**"
-  - "**/api/**"
----
+
+- "alembic.ini"
+- "**/alembic/**"
+- "**/migrations/**"
+- "**/routers/**"
+- "**/api/**"
+
+______________________________________________________________________
 
 # Python Web Application
 
@@ -20,6 +23,7 @@ All examples share one invoice application. Its models are defined in `db-sqlalc
 ## Categories
 
 ### Security [CRITICAL]
+
 Authenticate users safely and authorize every access to their data.
 
 | Rule | Description |
@@ -31,6 +35,7 @@ Authenticate users safely and authorize every access to their data.
 | [sec-cors-origins](rules/sec-cors-origins.md) | List allowed CORS origins explicitly |
 
 ### Database [CRITICAL]
+
 Query, scope, and evolve the database safely with SQLAlchemy 2.0 and Alembic.
 
 | Rule | Description |
@@ -43,6 +48,7 @@ Query, scope, and evolve the database safely with SQLAlchemy 2.0 and Alembic.
 | [db-sqlalchemy-2-style](rules/db-sqlalchemy-2-style.md) | Use SQLAlchemy 2.0 typed models and select() |
 
 ### Async I/O [CRITICAL]
+
 Keep the event loop free so one request cannot stall the others.
 
 | Rule | Description |
@@ -51,6 +57,7 @@ Keep the event loop free so one request cannot stall the others.
 | [async-shared-http-client](rules/async-shared-http-client.md) | Share one httpx.AsyncClient with explicit timeouts |
 
 ### API Design [HIGH]
+
 Shape what enters and leaves the API.
 
 | Rule | Description |
@@ -60,6 +67,7 @@ Shape what enters and leaves the API.
 | [api-bounded-lists](rules/api-bounded-lists.md) | Bound and paginate every list endpoint |
 
 ### Configuration [HIGH]
+
 Fail at startup, not at the first request, when configuration is wrong.
 
 | Rule | Description |
@@ -67,6 +75,7 @@ Fail at startup, not at the first request, when configuration is wrong.
 | [config-typed-settings](rules/config-typed-settings.md) | Load configuration into a typed settings object at startup |
 
 ### App Structure [HIGH]
+
 Compose the app explicitly so resources and logic are replaceable and testable.
 
 | Rule | Description |
@@ -75,6 +84,7 @@ Compose the app explicitly so resources and logic are replaceable and testable.
 | [app-thin-routes](rules/app-thin-routes.md) | Keep route functions thin and inject dependencies with Annotated |
 
 ### Observability [MEDIUM]
+
 Make each request traceable through the logs.
 
 | Rule | Description |
@@ -82,6 +92,7 @@ Make each request traceable through the logs.
 | [obs-request-id-logging](rules/obs-request-id-logging.md) | Correlate logs with a request ID |
 
 ### Testing [MEDIUM]
+
 Test through the real app and a real database.
 
 | Rule | Description |
@@ -92,6 +103,7 @@ Test through the real app and a real database.
 ## Quick Reference
 
 ### App Factory and Dependencies
+
 ```python
 def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
@@ -129,6 +141,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 ```
 
 ### Authorized, Eager-Loaded Query
+
 ```python
 router = APIRouter(prefix="/invoices", dependencies=[Depends(get_current_user)])
 
@@ -148,6 +161,7 @@ async def read_invoice(
 ```
 
 ### Passwords and Tokens
+
 ```python
 password_hash = PasswordHash.recommended()  # Argon2id via pwdlib
 hashed = await asyncio.to_thread(password_hash.hash, password)
@@ -166,6 +180,7 @@ hmac.compare_digest(expected_signature.encode(), presented_signature.encode())
 ```
 
 ### Settings and CORS
+
 ```python
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="APP_")
@@ -190,6 +205,7 @@ app.add_middleware(
 ```
 
 ### Testing
+
 ```python
 @pytest.fixture
 async def session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:

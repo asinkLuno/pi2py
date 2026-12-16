@@ -1,16 +1,15 @@
----
-title: Test Endpoints with dependency_overrides, Not Patching
-impact: MEDIUM
-impactDescription: Real routing, validation, and authorization in every endpoint test
-tags: [testing, fastapi, dependency-overrides, httpx, pytest]
----
+______________________________________________________________________
+
+## title: Test Endpoints with dependency_overrides, Not Patching impact: MEDIUM impactDescription: Real routing, validation, and authorization in every endpoint test tags: [testing, fastapi, dependency-overrides, httpx, pytest]
 
 # Test Endpoints with dependency_overrides, Not Patching [MEDIUM]
 
 ## Description
+
 Patching module attributes breaks when code moves and often has no effect: `Annotated[User, Depends(get_current_user)]` holds a reference to the original function, so patching `app.security.get_current_user` changes nothing. Build a fresh app per test with `create_app(test_settings)`, override only the dependencies that leave the process (database session, HTTP clients) through `app.dependency_overrides`, and drive it with `httpx.AsyncClient` over `ASGITransport`. Keep authentication real by logging in with real credentials.
 
 ## Bad Example
+
 ```python
 from unittest.mock import AsyncMock, patch
 
@@ -34,6 +33,7 @@ def test_read_invoice() -> None:
 ```
 
 ## Good Example
+
 ```python
 # tests/conftest.py
 from collections.abc import AsyncIterator
@@ -107,6 +107,7 @@ async def test_user_cannot_read_another_users_invoice(
 ```
 
 ## Notes
+
 - Override the function passed to `Depends()` (`get_session`), not the `Annotated` alias.
 - A fresh `create_app()` per test discards overrides automatically; if a shared app is unavoidable, call `app.dependency_overrides.clear()` in the fixture teardown.
 - `httpx.ASGITransport` skips the lifespan. Override everything the lifespan provides, as above, or wrap the app in `asgi_lifespan.LifespanManager`. `TestClient` runs the lifespan when used as a context manager, but it runs the app in another thread and event loop, so it cannot share an async database connection with your fixtures.
@@ -115,6 +116,7 @@ async def test_user_cannot_read_another_users_invoice(
 - `@pytest.mark.anyio` uses the AnyIO plugin that ships with AnyIO, as in the FastAPI docs; with pytest-asyncio, use `@pytest.mark.asyncio`.
 
 ## References
+
 - [FastAPI - Testing Dependencies with Overrides](https://fastapi.tiangolo.com/advanced/testing-dependencies/)
 - [FastAPI - Async Tests](https://fastapi.tiangolo.com/advanced/async-tests/)
 - [HTTPX - Mock Transports](https://www.python-httpx.org/advanced/transports/#mock-transports)

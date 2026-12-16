@@ -1,18 +1,17 @@
----
-title: Use SQLAlchemy 2.0 Typed Models and select()
-impact: CRITICAL
-impactDescription: Type-checked models and queries that work on AsyncSession
-tags: [database, sqlalchemy, orm, typing, mapped]
----
+______________________________________________________________________
+
+## title: Use SQLAlchemy 2.0 Typed Models and select() impact: CRITICAL impactDescription: Type-checked models and queries that work on AsyncSession tags: [database, sqlalchemy, orm, typing, mapped]
 
 # Use SQLAlchemy 2.0 Typed Models and select() [CRITICAL]
 
 ## Description
+
 Generated code often follows 1.x tutorials: `declarative_base()`, untyped `Column(...)`, and `session.query(...)`. The `Query` API is legacy, absent from `AsyncSession`, and invisible to type checkers. Declare models with `DeclarativeBase`, `Mapped[...]`, and `mapped_column()`, build statements with `select()`, and run them with `session.scalars()`, `session.scalar()`, `session.execute()`, or `session.get()`.
 
 The models below are the ones every example in this skill uses.
 
 ## Bad Example
+
 ```python
 from sqlalchemy import Boolean, Column, Integer, String
 from sqlalchemy.orm import Session, declarative_base
@@ -33,6 +32,7 @@ def active_users(session: Session) -> list[User]:
 ```
 
 ## Good Example
+
 ```python
 # app/models.py
 from datetime import datetime
@@ -94,6 +94,7 @@ async def find_by_email(session: AsyncSession, email: str) -> User | None:
 ```
 
 ## Notes
+
 - `Mapped[...]` is the single source of truth for type and nullability: `Mapped[str]` is `NOT NULL`, `Mapped[str | None]` allows `NULL`. A bare annotation without `mapped_column()` is enough for a plain column.
 - `type_annotation_map` makes every `datetime` column timezone-aware without repeating `DateTime(timezone=True)`.
 - Use `session.get(User, user_id)` for primary key lookups; it checks the identity map before querying.
@@ -102,6 +103,7 @@ async def find_by_email(session: AsyncSession, email: str) -> User | None:
 - `Mapped[]` annotations type-check without the SQLAlchemy mypy plugin, which was deprecated in 2.0 and removed in 2.1.
 
 ## References
+
 - [SQLAlchemy - ORM Quick Start](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)
 - [SQLAlchemy - Migrating to 2.0](https://docs.sqlalchemy.org/en/20/changelog/migration_20.html)
 - [SQLAlchemy - ORM Querying Guide](https://docs.sqlalchemy.org/en/20/orm/queryguide/index.html)

@@ -1,16 +1,15 @@
----
-title: Validate DataFrames at Boundaries with pandera
-impact: HIGH
-impactDescription: Catch schema drift and bad values at load time instead of as wrong numbers downstream
-tags: [pandas, validation, pandera, schema, data-quality]
----
+______________________________________________________________________
+
+## title: Validate DataFrames at Boundaries with pandera impact: HIGH impactDescription: Catch schema drift and bad values at load time instead of as wrong numbers downstream tags: [pandas, validation, pandera, schema, data-quality]
 
 # Validate DataFrames at Boundaries with pandera [HIGH]
 
 ## Description
+
 Tabular data from files, databases, and APIs is untrusted in the same way request payloads are. A DataFrame with a renamed column, a negative price, or duplicated keys usually does not crash; it produces plausible-looking wrong results. `coding-standards/validation-pydantic` covers scalar records; pandera is the equivalent for DataFrames: declare column names, dtypes, nullability, and value constraints once, validate where data enters, and pass typed frames inward.
 
 ## Bad Example
+
 ```python
 import pandas as pd
 
@@ -27,6 +26,7 @@ def revenue(df: pd.DataFrame) -> float:
 ```
 
 ## Good Example
+
 ```python
 import pandas as pd
 import pandera.pandas as pa
@@ -56,6 +56,7 @@ def revenue(df: DataFrame[OrderSchema]) -> float:
 ```
 
 ## Notes
+
 - Validate once at the boundary (load, API response, upstream pipeline stage), not inside every transformation. Use `DataFrame[Schema]` type hints to document which functions expect validated input.
 - `strict=True` catches renamed or extra columns.
 - Be careful with `coerce=True`: it casts *before* checking, so a `float` column with `1.9` passes a `Series[int]` schema as `1`. Leave coercion off for numeric columns (a wrong dtype is a real error) and enable it per column (`pa.Field(coerce=True)`) only where the cast is a lossless normalization, e.g. `str` to `category`.
@@ -65,5 +66,6 @@ def revenue(df: DataFrame[OrderSchema]) -> float:
 - pandera also supports polars, pyspark, and dask via `pandera.polars` and similar modules.
 
 ## References
+
 - [pandera Documentation](https://pandera.readthedocs.io/en/stable/)
 - [pandera - DataFrameModel](https://pandera.readthedocs.io/en/stable/dataframe_models.html)

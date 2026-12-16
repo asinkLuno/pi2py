@@ -1,16 +1,15 @@
----
-title: Use Factory Fixtures for Varied Test Data
-impact: HIGH
-impactDescription: One fixture serves every variation without duplication
-tags: [fixtures, factory, test-data]
----
+______________________________________________________________________
+
+## title: Use Factory Fixtures for Varied Test Data impact: HIGH impactDescription: One fixture serves every variation without duplication tags: [fixtures, factory, test-data]
 
 # Use Factory Fixtures for Varied Test Data [HIGH]
 
 ## Description
+
 When tests need the same kind of object with different attributes, return a factory function from the fixture instead of a fixed instance. A fixed fixture forces a new fixture per variation (`user`, `admin_user`, `inactive_user`, ...), while a factory keeps defaults in one place and lets each test state only the attributes it cares about — which also documents what the test depends on.
 
 ## Bad Example
+
 ```python
 @pytest.fixture
 def user() -> User:
@@ -27,6 +26,7 @@ def inactive_user() -> User:
 ```
 
 ## Good Example
+
 ```python
 import itertools
 from collections.abc import Callable
@@ -61,11 +61,13 @@ def test_users_have_unique_emails(make_user: Callable[..., User]) -> None:
 ```
 
 ## Notes
+
 - Use keyword-only parameters in the factory so call sites stay self-documenting
 - If created objects need cleanup, collect them in a list inside the fixture and tear down after `yield`
 - For large domain models, the `factory_boy` library provides the same pattern with less boilerplate
 - Attributes a test doesn't mention should get sensible valid defaults — tests must not depend on them
 
 ## References
+
 - [pytest - Factories as fixtures](https://docs.pytest.org/en/stable/how-to/fixtures.html#factories-as-fixtures)
 - [factory_boy](https://factoryboy.readthedocs.io/)

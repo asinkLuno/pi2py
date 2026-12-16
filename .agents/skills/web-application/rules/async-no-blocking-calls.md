@@ -1,16 +1,15 @@
----
-title: Never Block the Event Loop in async def Endpoints
-impact: CRITICAL
-impactDescription: One blocking call no longer stalls every request on the worker
-tags: [async, fastapi, event-loop, threadpool, performance]
----
+______________________________________________________________________
+
+## title: Never Block the Event Loop in async def Endpoints impact: CRITICAL impactDescription: One blocking call no longer stalls every request on the worker tags: [async, fastapi, event-loop, threadpool, performance]
 
 # Never Block the Event Loop in async def Endpoints [CRITICAL]
 
 ## Description
+
 FastAPI runs `async def` endpoints on the event loop. A blocking call inside one, such as `requests.get`, `time.sleep`, a sync database driver, or CPU-heavy work like password hashing or PDF rendering, freezes the loop: every other request on that worker waits. Inside `async def`, use awaitable libraries only and move unavoidable blocking or CPU-bound calls to a thread with `asyncio.to_thread`. When an endpoint calls nothing but blocking libraries, declare it with plain `def`; FastAPI runs those in a thread pool.
 
 ## Bad Example
+
 ```python
 import time
 
@@ -33,6 +32,7 @@ async def create_report(month: str, user: CurrentUser, session: SessionDep) -> R
 ```
 
 ## Good Example
+
 ```python
 import asyncio
 from pathlib import Path
@@ -72,6 +72,7 @@ def read_archived_report(report_id: int) -> Response:
 ```
 
 ## Notes
+
 - Common blockers: `requests`, `urllib`, `boto3`, `psycopg2` or a sync `Session`, the sync `redis` client, `smtplib`, `time.sleep`, `subprocess.run`, file I/O on network storage, Argon2 or bcrypt, and pandas or Pillow processing.
 - Async replacements: `httpx.AsyncClient`, `AsyncSession` with asyncpg or psycopg 3, `redis.asyncio`, `aiobotocore`, `anyio.Path`.
 - Threads help with blocking I/O and with C extensions that release the GIL. Pure-Python CPU work still holds the GIL; use a `ProcessPoolExecutor` or a task queue, and move jobs that take minutes out of the request into a worker (Celery, arq, RQ).
@@ -80,6 +81,7 @@ def read_archived_report(report_id: int) -> Response:
 - Decide per endpoint: inside `def`, do not call async functions; inside `async def`, do not call sync I/O.
 
 ## References
+
 - [FastAPI - Concurrency and async / await](https://fastapi.tiangolo.com/async/)
 - [Python Documentation - asyncio.to_thread](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread)
 - [Python Documentation - Developing with asyncio: debug mode](https://docs.python.org/3/library/asyncio-dev.html#debug-mode)

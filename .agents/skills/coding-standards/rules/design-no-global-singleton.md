@@ -1,18 +1,17 @@
----
-title: Avoid Global Singletons and Module-Level Shared Instances
-impact: HIGH
-impactDescription: Testable, swappable dependencies without hidden shared state
-tags: [design, singleton, global-state, dependency-injection, testing]
----
+______________________________________________________________________
+
+## title: Avoid Global Singletons and Module-Level Shared Instances impact: HIGH impactDescription: Testable, swappable dependencies without hidden shared state tags: [design, singleton, global-state, dependency-injection, testing]
 
 # Avoid Global Singletons and Module-Level Shared Instances [HIGH]
 
 ## Description
+
 Do not expose services, clients, or mutable configuration as module-level singletons that any code can import and use. Generative models often default to lazy `get_*()` globals or `__new__`-based singletons "for convenience," but these hide coupling, make tests order-dependent, and block alternate implementations (fakes, multi-tenant configs, multiple connections).
 
 Prefer constructing dependencies once at a composition root (`main`, app factory, lifespan) and passing them in via constructors or parameters. Related: [design-dependency-injection](design-dependency-injection.md).
 
 ## Bad Example
+
 ```python
 # Module-level shared instance: hard to test and reconfigure
 _db: Database | None = None
@@ -46,6 +45,7 @@ email_client = SmtpEmailClient(os.environ["SMTP_HOST"])
 ```
 
 ## Good Example
+
 ```python
 from dataclasses import dataclass
 from typing import Protocol
@@ -104,6 +104,7 @@ def test_place_order_saves_and_notifies() -> None:
 ```
 
 ## Notes
+
 - Bad smells: module-level `client = ...`, lazy `get_x()` with `global`, Borg/`__new__` singletons, service locators that reach into other modules' state
 - Acceptable when scoped to the process boundary and not imported as a service API:
   - Read-only settings loaded once and passed in (or a thin loader called only from `main`)
@@ -114,6 +115,7 @@ def test_place_order_saves_and_notifies() -> None:
 - Monkeypatching module globals in tests is a signal the design should use injection instead
 
 ## References
+
 - [Dependency Injection](https://en.wikipedia.org/wiki/Dependency_injection)
 - [Singleton considered harmful (patterns of coupling)](https://www.yegor256.com/2016/06/27/singletons.html)
 - [design-dependency-injection](design-dependency-injection.md)

@@ -1,12 +1,15 @@
----
+______________________________________________________________________
+
 name: testing
 description: Python test-writing best practices covering test structure, fixtures, parametrization, and mocking with pytest. Use when writing, reviewing, or refactoring tests, adding test coverage, or working in tests directories and conftest.py.
 paths:
-  - "tests/**"
-  - "**/test_*.py"
-  - "**/*_test.py"
-  - "**/conftest.py"
----
+
+- "tests/\*\*"
+- "\*\*/test\_\*.py"
+- "\*\*/\*\_test.py"
+- "\*\*/conftest.py"
+
+______________________________________________________________________
 
 # Python Testing
 
@@ -15,6 +18,7 @@ A collection of test-writing best practices for pytest. Designed for AI agents a
 ## Categories
 
 ### Mocking [CRITICAL]
+
 Mock external boundaries only, and keep mocks faithful to real interfaces.
 
 | Rule | Description |
@@ -24,6 +28,7 @@ Mock external boundaries only, and keep mocks faithful to real interfaces.
 | [mock-monkeypatch](rules/mock-monkeypatch.md) | Use monkeypatch for env vars and attributes |
 
 ### Test Structure [HIGH]
+
 Structure tests so failures are easy to diagnose.
 
 | Rule | Description |
@@ -34,6 +39,7 @@ Structure tests so failures are easy to diagnose.
 | [struct-no-logic](rules/struct-no-logic.md) | Keep conditionals and loops out of tests |
 
 ### Fixtures [HIGH]
+
 Share setup without hiding it.
 
 | Rule | Description |
@@ -43,6 +49,7 @@ Share setup without hiding it.
 | [fixture-factory](rules/fixture-factory.md) | Use factory fixtures for varied test data |
 
 ### Parametrization [MEDIUM]
+
 Eliminate duplicated tests without hiding cases.
 
 | Rule | Description |
@@ -53,6 +60,7 @@ Eliminate duplicated tests without hiding cases.
 ## Quick Reference
 
 ### Structure Patterns
+
 ```python
 def test_expired_token_is_rejected() -> None:
     # Arrange
@@ -66,6 +74,7 @@ def test_expired_token_is_rejected() -> None:
 ```
 
 ### Fixture Patterns
+
 ```python
 # Narrow scope by default
 @pytest.fixture
@@ -81,6 +90,7 @@ def make_user() -> Callable[..., User]:
 ```
 
 ### Parametrize Patterns
+
 ```python
 @pytest.mark.parametrize(
     ("email", "valid"),
@@ -96,6 +106,7 @@ def test_email_validation(email: str, valid: bool) -> None:
 ```
 
 ### Mocking Patterns
+
 ```python
 # Mock the external boundary with a faithful interface.
 # `mocker` requires the pytest-mock plugin; with stdlib only,

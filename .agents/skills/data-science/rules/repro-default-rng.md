@@ -1,16 +1,15 @@
----
-title: Use an Explicit Generator for Randomness
-impact: HIGH
-impactDescription: Reproducible experiments; no hidden global state shared across modules and tests
-tags: [numpy, random, reproducibility, seed, generator]
----
+______________________________________________________________________
+
+## title: Use an Explicit Generator for Randomness impact: HIGH impactDescription: Reproducible experiments; no hidden global state shared across modules and tests tags: [numpy, random, reproducibility, seed, generator]
 
 # Use an Explicit Generator for Randomness [HIGH]
 
 ## Description
+
 `np.random.seed()` and the module-level functions (`np.random.rand`, `np.random.choice`, ...) share one hidden global `RandomState`. Any library, test, or helper that touches it changes the sequence every caller sees, so results depend on call order and stop being reproducible the moment code is refactored or parallelized. The legacy API is also frozen at an older, slower algorithm. Create a `Generator` with `np.random.default_rng(seed)` at the composition root and pass it to whatever needs randomness, exactly as `coding-standards/design-no-global-singleton` prescribes for other shared state.
 
 ## Bad Example
+
 ```python
 import numpy as np
 
@@ -31,6 +30,7 @@ noisy = add_noise(features)
 ```
 
 ## Good Example
+
 ```python
 import numpy as np
 
@@ -59,6 +59,7 @@ def test_add_noise_preserves_shape() -> None:
 ```
 
 ## Notes
+
 - `Generator` methods (`rng.integers`, `rng.random`, `rng.choice`, `rng.normal`) replace the legacy `np.random.*` functions one-to-one; note `integers` instead of `randint`.
 - Use `rng.spawn(n)` (NumPy 1.25+) or `SeedSequence` to derive independent child generators for parallel workers or pipeline stages; never reuse one seed across workers.
 - Pass the `Generator` explicitly or accept `seed: int | None` and call `default_rng(seed)` at the top of the entry point. `default_rng(None)` draws fresh entropy, which is the right default for production.
@@ -66,5 +67,6 @@ def test_add_noise_preserves_shape() -> None:
 - pandas `sample(random_state=rng)` accepts a `Generator`. scikit-learn's `random_state=` does not; derive an int from the generator (`int(rng.integers(2**32))`) so the whole run still descends from one seed.
 
 ## References
+
 - [NumPy - Random Generator](https://numpy.org/doc/stable/reference/random/generator.html)
 - [NumPy - Parallel random number generation](https://numpy.org/doc/stable/reference/random/parallel.html)

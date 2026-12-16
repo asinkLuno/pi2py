@@ -1,16 +1,15 @@
----
-title: Interface Segregation Principle
-impact: HIGH
-impactDescription: Small, focused interfaces clients actually use
-tags: [design, solid, isp, protocol, typing]
----
+______________________________________________________________________
+
+## title: Interface Segregation Principle impact: HIGH impactDescription: Small, focused interfaces clients actually use tags: [design, solid, isp, protocol, typing]
 
 # Interface Segregation Principle [HIGH]
 
 ## Description
+
 Clients should not be forced to depend on methods they do not use. Prefer several small, purpose-specific `Protocol` definitions over one large interface that bundles unrelated capabilities. This reduces coupling, simplifies testing, and aligns with Python's structural typing—implementations only need the methods they actually provide.
 
 ## Bad Example
+
 ```python
 from typing import Protocol
 
@@ -35,6 +34,7 @@ def assign_task(worker: Worker) -> None:
 ```
 
 ## Good Example
+
 ```python
 from typing import Protocol
 
@@ -67,6 +67,7 @@ lunch_break(Human())
 ```
 
 ## Notes
+
 - Split fat ABCs or `Protocol`s when implementations leave methods as stubs or `raise NotImplementedError`
 - ISP complements `oop-protocol`: structural typing makes small interfaces cheap—no inheritance ceremony required
 - Name protocols by capability (`Readable`, `Writable`) rather than by entity (`Database`) when roles differ
@@ -74,5 +75,6 @@ lunch_break(Human())
 - Do not over-segregate: split when clients genuinely use different subsets, not preemptively for every method
 
 ## References
+
 - [SOLID - Interface Segregation Principle](https://en.wikipedia.org/wiki/Interface_segregation_principle)
 - [PEP 544 - Protocols: Structural subtyping](https://peps.python.org/pep-0544/)

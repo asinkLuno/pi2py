@@ -1,16 +1,15 @@
----
-title: Use dict.get() for Efficient Default Values
-impact: CRITICAL
-impactDescription: Avoid KeyError + cleaner code
-tags: [performance, dict, defensive-coding]
----
+______________________________________________________________________
+
+## title: Use dict.get() for Efficient Default Values impact: CRITICAL impactDescription: Avoid KeyError + cleaner code tags: [performance, dict, defensive-coding]
 
 # Use dict.get() for Efficient Default Values [CRITICAL]
 
 ## Description
+
 When retrieving keys from dictionaries, `dict.get(key, default)` provides a concise way to specify default values when keys don't exist. More efficient and readable than `try/except` or `if key in dict`.
 
 ## Bad Example
+
 ```python
 # Verbose: existence check + retrieval
 config: dict[str, int] = {"timeout": 30}
@@ -28,6 +27,7 @@ except KeyError:
 ```
 
 ## Good Example
+
 ```python
 config: dict[str, int] = {"timeout": 30}
 
@@ -40,10 +40,12 @@ cache.setdefault("results", []).append(42)
 ```
 
 ## Notes
+
 - Omitting the second argument to `get()` returns `None`
 - Chain for nested dicts: `dict.get("key1", {}).get("key2", default)`
 - Use `setdefault()` when the default is a mutable object (like list)
 - Python 3.8+ allows combining with `:=` (walrus operator)
 
 ## References
+
 - [Python Docs - dict.get()](https://docs.python.org/3/library/stdtypes.html#dict.get)

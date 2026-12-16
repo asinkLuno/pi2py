@@ -1,16 +1,15 @@
----
-title: Run Tests Against a Real Database in a Rolled-Back Transaction
-impact: MEDIUM
-impactDescription: Real SQL and constraint bugs caught, tests still isolated
-tags: [testing, database, sqlalchemy, postgresql, fixtures]
----
+______________________________________________________________________
+
+## title: Run Tests Against a Real Database in a Rolled-Back Transaction impact: MEDIUM impactDescription: Real SQL and constraint bugs caught, tests still isolated tags: [testing, database, sqlalchemy, postgresql, fixtures]
 
 # Run Tests Against a Real Database in a Rolled-Back Transaction [MEDIUM]
 
 ## Description
+
 A mocked `AsyncSession` only proves that code calls `add()` and `commit()`, not that queries, constraints, and eager loading work, and SQLite standing in for PostgreSQL hides dialect differences. Run tests against the production database engine, create the schema once per session, and wrap each test in an outer transaction that is rolled back afterwards. With `join_transaction_mode="create_savepoint"`, code under test can `commit()` as usual: it acts on a SAVEPOINT, and the outer rollback discards everything.
 
 ## Bad Example
+
 ```python
 from unittest.mock import AsyncMock
 
@@ -30,6 +29,7 @@ async def sqlite_session() -> AsyncIterator[AsyncSession]:
 ```
 
 ## Good Example
+
 ```python
 # tests/conftest.py
 import os
@@ -98,6 +98,7 @@ def make_invoice(session: AsyncSession) -> MakeInvoice:
 ```
 
 ## Notes
+
 - The session-scoped `engine` fixture needs a session-scoped `anyio_backend` fixture, as shown, so all tests share one event loop. With pytest-asyncio, give the engine fixture and the tests the same `loop_scope="session"`.
 - Start PostgreSQL in CI with a service container or `docker compose`, or from a session fixture with `testcontainers[postgres]`. Never point `TEST_DATABASE_URL` at a shared development or production database.
 - `create_all` is fine for the test schema; CI should still run `alembic upgrade head` or `alembic check` so migrations match the models (see `db-migrations-alembic`).
@@ -106,6 +107,7 @@ def make_invoice(session: AsyncSession) -> MakeInvoice:
 - Factory fixtures like `make_user` and `make_invoice` follow `testing/fixture-factory`. Pass relationships at construction (`lines=[...]`); a `lazy="raise"` collection cannot be read on a flushed object without an explicit load (see `db-eager-loading`).
 
 ## References
+
 - [SQLAlchemy - Joining a Session into an External Transaction](https://docs.sqlalchemy.org/en/20/orm/session_transaction.html#joining-a-session-into-an-external-transaction-such-as-for-test-suites)
 - [AnyIO - Testing with AnyIO](https://anyio.readthedocs.io/en/stable/testing.html)
 - [Testcontainers for Python](https://testcontainers-python.readthedocs.io/)

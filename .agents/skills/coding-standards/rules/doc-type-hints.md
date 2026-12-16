@@ -1,16 +1,15 @@
----
-title: Require Type Hints for Public APIs
-impact: HIGH
-impactDescription: Explicit contracts that improve correctness, tooling, and agent reliability
-tags: [documentation, typing, type-hints, public-api]
----
+______________________________________________________________________
+
+## title: Require Type Hints for Public APIs impact: HIGH impactDescription: Explicit contracts that improve correctness, tooling, and agent reliability tags: [documentation, typing, type-hints, public-api]
 
 # Require Type Hints for Public APIs [HIGH]
 
 ## Description
+
 Public API parameters and return values should have precise type annotations. Type hints make contracts machine-checkable, improve editor and agent understanding, and catch integration errors before runtime.
 
 ## Bad Example
+
 ```python
 def find_user(user_id, include_disabled=False):
     row = database.fetch_user(user_id, include_disabled)
@@ -26,6 +25,7 @@ class EmailSender:
 ```
 
 ## Good Example
+
 ```python
 from collections.abc import Sequence
 
@@ -49,6 +49,7 @@ class EmailSender:
 ```
 
 ## Notes
+
 - Annotate all public function and method parameters, including return types.
 - Use `None` return annotations for functions called only for side effects.
 - Prefer abstract collection types such as `Sequence`, `Mapping`, and `Iterable` for inputs when callers do not need a concrete container.
@@ -56,5 +57,6 @@ class EmailSender:
 - Avoid `Any` in public APIs unless the function truly accepts or returns arbitrary values.
 
 ## References
+
 - [Python Docs - typing](https://docs.python.org/3/library/typing.html)
 - [PEP 484 - Type Hints](https://peps.python.org/pep-0484/)

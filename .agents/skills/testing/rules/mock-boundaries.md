@@ -1,16 +1,15 @@
----
-title: Mock External Boundaries, Not Internal Logic
-impact: CRITICAL
-impactDescription: Over-mocked tests pass while production breaks
-tags: [mocking, boundaries, test-quality]
----
+______________________________________________________________________
+
+## title: Mock External Boundaries, Not Internal Logic impact: CRITICAL impactDescription: Over-mocked tests pass while production breaks tags: [mocking, boundaries, test-quality]
 
 # Mock External Boundaries, Not Internal Logic [CRITICAL]
 
 ## Description
+
 Mock only what your code does not own: network calls, databases, clocks, file systems, third-party APIs. When internal functions and classes are mocked, the test verifies the mock wiring instead of the behavior — it keeps passing after the real logic breaks, and it breaks after harmless refactoring.
 
 ## Bad Example
+
 ```python
 def test_order_total(mocker: MockerFixture) -> None:
     # Mocks internal logic: the real calculation is never executed
@@ -24,6 +23,7 @@ def test_order_total(mocker: MockerFixture) -> None:
 ```
 
 ## Good Example
+
 ```python
 def test_order_total() -> None:
     # Pure internal logic: no mocks needed at all
@@ -43,6 +43,7 @@ def test_order_is_persisted(mocker: MockerFixture) -> None:
 ```
 
 ## Notes
+
 - The `mocker` fixture comes from the pytest-mock plugin (`pip install pytest-mock`); with stdlib only, use `unittest.mock.patch` as a decorator or context manager
 - If a test needs many mocks, the code under test likely has too many dependencies — consider refactoring instead of mocking harder
 - Prefer fakes (in-memory repository, `tmp_path`) over mocks when the boundary has rich behavior
@@ -50,5 +51,6 @@ def test_order_is_persisted(mocker: MockerFixture) -> None:
 - Clocks are a boundary too: inject time or use libraries like `freezegun` rather than `time.sleep`
 
 ## References
+
 - [unittest.mock - Where to patch](https://docs.python.org/3/library/unittest.mock.html#where-to-patch)
 - [Mocks Aren't Stubs (Martin Fowler)](https://martinfowler.com/articles/mocksArentStubs.html)

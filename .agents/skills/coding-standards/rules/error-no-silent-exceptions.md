@@ -1,16 +1,15 @@
----
-title: Never Swallow Exceptions
-impact: CRITICAL
-impactDescription: Prevent silent failures and hidden data loss
-tags: [exceptions, errors, logging, reliability]
----
+______________________________________________________________________
+
+## title: Never Swallow Exceptions impact: CRITICAL impactDescription: Prevent silent failures and hidden data loss tags: [exceptions, errors, logging, reliability]
 
 # Never Swallow Exceptions [CRITICAL]
 
 ## Description
+
 Catch an exception only when the current layer can recover, add meaningful context, or handle it at an application boundary. Never hide an unexpected failure with `pass`, `continue`, an unexplained default value, or a log message followed by execution that treats the operation as successful. Silent failures make corrupted or incomplete results look successful and remove the traceback needed to diagnose the cause.
 
 ## Bad Example
+
 ```python
 def load_settings(path: Path) -> Settings:
     try:
@@ -22,6 +21,7 @@ def load_settings(path: Path) -> Settings:
 ```
 
 ## Good Example
+
 ```python
 class SettingsError(Exception):
     """Raised when application settings cannot be loaded."""
@@ -39,6 +39,7 @@ def load_optional_settings(path: Path) -> Settings:
 ```
 
 ## Notes
+
 - Catch the narrowest exception types you can handle. Avoid bare `except`, `except BaseException`, and broad `except Exception` in library or domain code.
 - If a function cannot recover or add useful context, do not catch the exception; let it propagate with its original traceback.
 - When translating an exception, use `raise NewError(...) from exc` to preserve the causal chain.
@@ -48,6 +49,7 @@ def load_optional_settings(path: Path) -> Settings:
 - Enable Ruff's `BLE001` to flag many broad exception handlers and `S110`/`S112` with `check-typed-exception = true` to flag typed handlers that silently `pass` or `continue`. These checks supplement review; logging calls are allowed by the lint rules but can still swallow failures.
 
 ## References
+
 - [Python Tutorial - Handling Exceptions](https://docs.python.org/3/tutorial/errors.html#handling-exceptions)
 - [Python Documentation - Exception Chaining](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement)
 - [Ruff BLE001](https://docs.astral.sh/ruff/rules/blind-except/)

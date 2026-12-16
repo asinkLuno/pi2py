@@ -1,13 +1,11 @@
----
-title: Project Configuration with pyproject.toml
-impact: MEDIUM
-impactDescription: Modern unified configuration
-tags: [pyproject.toml, packaging, pep621, dependencies]
----
+______________________________________________________________________
+
+## title: Project Configuration with pyproject.toml impact: MEDIUM impactDescription: Modern unified configuration tags: [pyproject.toml, packaging, pep621, dependencies]
 
 # Project Configuration with pyproject.toml [MEDIUM]
 
 ## Description
+
 `pyproject.toml` is the single configuration file for modern Python projects. It consolidates project metadata, dependencies, and all tool configurations in one place, following PEP 621.
 
 ## Complete Example
@@ -127,6 +125,7 @@ uv pip install -e ".[all]"
 | `[tool.*]` | Tool configurations |
 
 ## Notes
+
 - `[project]` follows PEP 621 standard
 - Use `>=` for minimum versions, not exact pins
 - Group related extras (dev, test, docs)
@@ -134,5 +133,6 @@ uv pip install -e ".[all]"
 - Build backends: hatchling, setuptools, flit
 
 ## References
+
 - [PEP 621](https://peps.python.org/pep-0621/)
 - [Python Packaging Guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/)

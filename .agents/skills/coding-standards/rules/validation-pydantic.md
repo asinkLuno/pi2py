@@ -1,16 +1,15 @@
----
-title: Use Pydantic for Boundary Data Validation
-impact: HIGH
-impactDescription: Catch invalid input at trust boundaries before it reaches business logic
-tags: [validation, pydantic, input-validation, api]
----
+______________________________________________________________________
+
+## title: Use Pydantic for Boundary Data Validation impact: HIGH impactDescription: Catch invalid input at trust boundaries before it reaches business logic tags: [validation, pydantic, input-validation, api]
 
 # Use Pydantic for Boundary Data Validation [HIGH]
 
 ## Description
+
 Data crossing trust boundaries—HTTP requests, CLI arguments, environment variables, config files, and external API payloads—must be validated and coerced before use. Pydantic models centralize that logic with declarative constraints, clear error messages, and type coercion. Use `@dataclass` for internal domain objects; use Pydantic where untrusted input enters the system.
 
 ## Bad Example
+
 ```python
 def create_user(payload: dict) -> User:
     # Validation scattered, easy to forget fields, no coercion
@@ -33,6 +32,7 @@ def create_user_endpoint(body: dict) -> dict:
 ```
 
 ## Good Example
+
 ```python
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -68,6 +68,7 @@ class Settings(BaseSettings):
 ```
 
 ## Notes
+
 - **Dataclass vs Pydantic**: use `@dataclass` for internal data structures your code owns (domain entities, value objects, service DTOs between layers). Use Pydantic at boundaries where data is untrusted or loosely typed (JSON, form data, env vars, third-party API responses).
 - Validate once at the boundary, then pass typed objects inward—do not re-validate the same fields in every service method.
 - Prefer `model_validate()` / `model_validate_json()` over manual dict unpacking so coercion and constraints run consistently.
@@ -77,5 +78,6 @@ class Settings(BaseSettings):
 - Keep Pydantic models thin: validation and serialization only. Move business rules to domain functions or services.
 
 ## References
+
 - [Pydantic Documentation](https://docs.pydantic.dev/latest/)
 - [Pydantic Settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)

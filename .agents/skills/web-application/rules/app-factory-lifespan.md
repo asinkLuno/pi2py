@@ -1,18 +1,17 @@
----
-title: Build the App in a Factory and Manage Resources in lifespan
-impact: HIGH
-impactDescription: No import-time side effects; resources replaceable in tests
-tags: [app-structure, fastapi, lifespan, app-factory, resources]
----
+______________________________________________________________________
+
+## title: Build the App in a Factory and Manage Resources in lifespan impact: HIGH impactDescription: No import-time side effects; resources replaceable in tests tags: [app-structure, fastapi, lifespan, app-factory, resources]
 
 # Build the App in a Factory and Manage Resources in lifespan [HIGH]
 
 ## Description
+
 Module-level `engine = create_async_engine(...)`, `client = httpx.AsyncClient()`, and `app = FastAPI()` with `@app.on_event("startup")` mean that importing a module reads the environment and opens resources, every test shares one global app, and clients are never closed. `on_event` is deprecated. Build the app in `create_app(settings)` and acquire long-lived resources in a `lifespan` context manager that releases them after `yield`. Only the ASGI entrypoint calls the factory.
 
 The `create_app` below is the complete factory; other rules show only the part they discuss.
 
 ## Bad Example
+
 ```python
 # app/main.py
 # reads the environment and builds a pool at import time
@@ -29,6 +28,7 @@ async def startup() -> None:
 ```
 
 ## Good Example
+
 ```python
 # app/main.py
 from collections.abc import AsyncIterator
@@ -93,6 +93,7 @@ app = create_app(Settings())
 ```
 
 ## Notes
+
 - Read lifespan resources through dependencies (`get_session`, `get_payments_client`) rather than touching `app.state` in routes, so tests can override them (see `test-dependency-overrides`).
 - With many resources, `contextlib.AsyncExitStack` keeps the lifespan flat.
 - The lifespan runs once per worker process; with `--workers 4` each process has its own engine and pool.
@@ -101,6 +102,7 @@ app = create_app(Settings())
 - Put routers in feature modules (`app/routers/invoices.py`) with `APIRouter(prefix=..., tags=[...])`; the factory only includes them.
 
 ## References
+
 - [FastAPI - Lifespan Events](https://fastapi.tiangolo.com/advanced/events/)
 - [FastAPI - Bigger Applications - Multiple Files](https://fastapi.tiangolo.com/tutorial/bigger-applications/)
 - [Starlette - Lifespan](https://www.starlette.io/lifespan/)

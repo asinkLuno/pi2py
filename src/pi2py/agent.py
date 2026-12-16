@@ -460,7 +460,9 @@ class Agent:
         the result merges the attempts — usage and events add up, content is
         the last reply's.
         """
-        ask = f"{instructions}\n\n{schema_prompt(schema)}" if instructions else schema_prompt(schema)
+        ask = (
+            f"{instructions}\n\n{schema_prompt(schema)}" if instructions else schema_prompt(schema)
+        )
         prompt = input
         attempts: list[Reply] = []
         for attempt in range(self._structured_retries + 1):

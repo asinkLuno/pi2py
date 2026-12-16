@@ -60,6 +60,7 @@ All examples share one invoice application. Models (`User`, `Invoice`, `InvoiceL
 ## Rules
 
 ### Security (CRITICAL)
+
 - `sec-password-hashing` - Hash passwords with Argon2
 - `sec-secure-tokens` - Generate tokens with secrets and compare in constant time
 - `sec-jwt-validation` - Validate JWTs with a pinned algorithm and required claims
@@ -67,6 +68,7 @@ All examples share one invoice application. Models (`User`, `Invoice`, `InvoiceL
 - `sec-cors-origins` - List allowed CORS origins explicitly
 
 ### Database (CRITICAL)
+
 - `db-parameterized-queries` - Never build SQL with string formatting
 - `db-session-per-request` - Create the engine once and a session per request
 - `db-transaction-boundary` - Commit once per use case, not in helpers or dependency teardown
@@ -75,25 +77,31 @@ All examples share one invoice application. Models (`User`, `Invoice`, `InvoiceL
 - `db-sqlalchemy-2-style` - Use SQLAlchemy 2.0 typed models and select()
 
 ### Async I/O (CRITICAL)
+
 - `async-no-blocking-calls` - Never block the event loop in async def endpoints
 - `async-shared-http-client` - Share one httpx.AsyncClient with explicit timeouts
 
 ### API Design (HIGH)
+
 - `api-separate-schemas` - Separate request and response models from ORM models
 - `api-error-responses` - Map domain errors to HTTP responses in exception handlers
 - `api-bounded-lists` - Bound and paginate every list endpoint
 
 ### Configuration (HIGH)
+
 - `config-typed-settings` - Load configuration into a typed settings object at startup
 
 ### App Structure (HIGH)
+
 - `app-factory-lifespan` - Build the app in a factory and manage resources in lifespan
 - `app-thin-routes` - Keep route functions thin and inject dependencies with Annotated
 
 ### Observability (MEDIUM)
+
 - `obs-request-id-logging` - Correlate logs with a request ID
 
 ### Testing (MEDIUM)
+
 - `test-dependency-overrides` - Test endpoints with dependency_overrides, not patching
 - `test-db-rollback` - Run tests against a real database in a rolled-back transaction
 

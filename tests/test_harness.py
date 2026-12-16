@@ -30,7 +30,12 @@ class ScriptedProcess(ProcessHandle):
         self.requests: list[dict[str, Any]] = []
 
     async def request(
-        self, command, payload=None, *, timeout=None, on_event=None  # noqa: ASYNC109
+        self,
+        command,
+        payload=None,
+        *,
+        timeout=None,  # noqa: ASYNC109
+        on_event=None,
     ) -> Record:
         assert command == "agent.run"
         self.requests.append(dict(payload or {}))

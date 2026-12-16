@@ -1,16 +1,15 @@
----
-title: Keep Conditionals and Loops Out of Tests
-impact: HIGH
-impactDescription: Eliminates bugs-in-tests and silently skipped assertions
-tags: [structure, simplicity, test-quality]
----
+______________________________________________________________________
+
+## title: Keep Conditionals and Loops Out of Tests impact: HIGH impactDescription: Eliminates bugs-in-tests and silently skipped assertions tags: [structure, simplicity, test-quality]
 
 # Keep Conditionals and Loops Out of Tests [HIGH]
 
 ## Description
+
 Tests with `if`/`for`/`try` need tests of their own. A conditional can make a whole branch of assertions unreachable, a loop hides which iteration failed, and re-implementing the production formula in the test just duplicates its bugs. Tests should be straight-line code: literal inputs, one path, expected values written as literals.
 
 ## Bad Example
+
 ```python
 def test_discounts() -> None:
     for tier, rate in [("gold", 0.2), ("silver", 0.1), ("bronze", 0.05)]:
@@ -32,6 +31,7 @@ def test_optional_feature() -> None:
 ```
 
 ## Good Example
+
 ```python
 @pytest.mark.parametrize(
     ("tier", "expected"),
@@ -52,10 +52,12 @@ def test_settings_include_empty_beta_flags() -> None:
 ```
 
 ## Notes
+
 - Replace loops over cases with `@pytest.mark.parametrize` (see [param-parametrize](param-parametrize.md))
 - Compute expected values by hand and write them as literals; never derive them with the same formula as production code
 - Use `pytest.raises(...)` instead of `try/except` + flag variables
 - Helper functions/fixtures may contain logic, but keep assertions in the test body where failure output points at them
 
 ## References
+
 - [Google Testing Blog - Don't Put Logic in Tests](https://testing.googleblog.com/2014/07/testing-on-toilet-dont-put-logic-in.html)

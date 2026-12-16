@@ -1,16 +1,15 @@
----
-title: Choose NumPy Dtypes Explicitly
-impact: HIGH
-impactDescription: Prevents silent integer overflow and precision loss; halves memory with float32 where appropriate
-tags: [numpy, dtype, overflow, precision, memory]
----
+______________________________________________________________________
+
+## title: Choose NumPy Dtypes Explicitly impact: HIGH impactDescription: Prevents silent integer overflow and precision loss; halves memory with float32 where appropriate tags: [numpy, dtype, overflow, precision, memory]
 
 # Choose NumPy Dtypes Explicitly [HIGH]
 
 ## Description
+
 NumPy picks a dtype from the input when you do not say otherwise: `np.array([1, 2])` is `int64`, `np.zeros(n)` is `float64`, and values read from files or other libraries can arrive as `int32`, `uint8`, or `float16`. Fixed-width integers wrap around silently on overflow, and mixing widths promotes in ways that are easy to misjudge. State the dtype at construction and at the boundary where data enters, and check it in tests.
 
 ## Bad Example
+
 ```python
 import numpy as np
 
@@ -26,6 +25,7 @@ ids = np.array(raw_ids)           # int64? object? depends on the input
 ```
 
 ## Good Example
+
 ```python
 import numpy as np
 
@@ -44,6 +44,7 @@ assert embeddings.dtype == np.float32, embeddings.dtype
 ```
 
 ## Notes
+
 - Overflow on NumPy integer arrays does not raise; it wraps. Scalar operations may warn, array operations will not. Use a wider type where the range is uncertain.
 - `float32` is usually sufficient for ML features and halves memory/bandwidth; keep `float64` for accumulations, statistics, and anything numerically sensitive.
 - Use `np.asarray(x, dtype=...)` at function entry to normalize inputs from lists, other libraries, or pandas; it avoids a copy when the dtype already matches.
@@ -51,5 +52,6 @@ assert embeddings.dtype == np.float32, embeddings.dtype
 - Since NumPy 2.0, type promotion follows NEP 50: a Python scalar adapts to the array dtype (`uint8_array + 100` stays `uint8`), so the wraparound in the bad example is exactly what happens.
 
 ## References
+
 - [NumPy - Data types](https://numpy.org/doc/stable/user/basics.types.html)
 - [NEP 50 - Promotion rules for Python scalars](https://numpy.org/neps/nep-0050-scalar-promotion.html)

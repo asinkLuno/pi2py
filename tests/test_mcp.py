@@ -164,5 +164,7 @@ async def test_model_calls_tool() -> None:
 )
 async def test_tool_error_is_visible_to_model() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
-    result = await agent.prompt("Call the fail tool once, then reply with exactly the text it returned.")
+    result = await agent.prompt(
+        "Call the fail tool once, then reply with exactly the text it returned."
+    )
     assert "boom" in result.content.lower()

@@ -1,16 +1,15 @@
----
-title: Limit Concurrency with Semaphores
-impact: HIGH
-impactDescription: Prevent resource exhaustion and rate limiting issues
-tags: [async, asyncio, semaphore, concurrency-control]
----
+______________________________________________________________________
+
+## title: Limit Concurrency with Semaphores impact: HIGH impactDescription: Prevent resource exhaustion and rate limiting issues tags: [async, asyncio, semaphore, concurrency-control]
 
 # Limit Concurrency with Semaphores [HIGH]
 
 ## Description
+
 When processing many async operations concurrently, unbounded concurrency can exhaust resources (connections, file descriptors) or trigger rate limits. `asyncio.Semaphore` limits the number of concurrent operations.
 
 ## Bad Example
+
 ```python
 import asyncio
 
@@ -21,6 +20,7 @@ async def fetch_all_urls(urls: list[str]) -> list[dict]:
 ```
 
 ## Good Example
+
 ```python
 import asyncio
 from weakref import WeakKeyDictionary
@@ -61,6 +61,7 @@ class RateLimitedClient:
 ```
 
 ## Notes
+
 - Avoid sharing one `Semaphore` across event loops. A semaphore can become bound to the loop where it first has to wait; reusing that same instance from another loop can raise `RuntimeError: ... bound to a different event loop`. For long-lived clients, either keep one client per loop or cache semaphores per loop as shown above.
 - `Semaphore` allows releasing more times than acquired; use `BoundedSemaphore` to catch release/acquire bugs. Use the same per-loop construction pattern.
 - `async with semaphore` releases the slot even if the body raises, so a failing task never leaks a permit.
@@ -69,4 +70,5 @@ class RateLimitedClient:
 - For HTTP clients, many libraries have built-in connection limits (e.g., `aiohttp.TCPConnector(limit=10)`)
 
 ## References
+
 - [Python Docs - asyncio.Semaphore](https://docs.python.org/3/library/asyncio-sync.html#asyncio.Semaphore)

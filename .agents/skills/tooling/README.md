@@ -35,23 +35,29 @@ skills/tooling/
 ## Rules
 
 ### Analysis (HIGH)
+
 - `analysis-pyscn` - Dead code, clones, dependencies, complexity with pyscn
 
 ### Linting (CRITICAL)
+
 - `lint-ruff` - Fast, comprehensive linting with ruff
 
 ### Type Checking (HIGH)
+
 - `type-mypy` - Static type checking with mypy
 
 ### Formatting (HIGH)
+
 - `fmt-ruff` - Code formatting and import sorting with ruff
 
 ### Testing (HIGH)
+
 - `test-pytest` - Testing with pytest, fixtures, and coverage
 
 See the [testing skill](../testing/README.md) for how to write the tests themselves (structure, fixtures, parametrization, mocking).
 
 ### Package Management (MEDIUM)
+
 - `pkg-uv` - Fast package management with uv
 - `pkg-pyproject` - Project configuration with pyproject.toml
 

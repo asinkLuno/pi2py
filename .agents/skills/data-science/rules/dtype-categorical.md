@@ -1,16 +1,15 @@
----
-title: Use category Dtype for Low-Cardinality Strings
-impact: HIGH
-impactDescription: 5-20x less memory and faster groupby/sort/compare on repeated labels
-tags: [pandas, dtype, category, memory, groupby]
----
+______________________________________________________________________
+
+## title: Use category Dtype for Low-Cardinality Strings impact: HIGH impactDescription: 5-20x less memory and faster groupby/sort/compare on repeated labels tags: [pandas, dtype, category, memory, groupby]
 
 # Use category Dtype for Low-Cardinality Strings [HIGH]
 
 ## Description
+
 A string column with a few distinct values repeated across millions of rows stores every occurrence separately. `category` dtype stores each distinct value once and an integer code per row, which cuts memory dramatically and speeds up `groupby`, `sort_values`, `merge`, and equality comparisons. It also lets you declare a domain (allowed values) and an explicit order for ordinal data such as sizes or severity levels.
 
 ## Bad Example
+
 ```python
 import pandas as pd
 
@@ -23,6 +22,7 @@ df.sort_values("severity")  # wrong order
 ```
 
 ## Good Example
+
 ```python
 import pandas as pd
 
@@ -43,6 +43,7 @@ df["region"] = df["region"].astype("category")
 ```
 
 ## Notes
+
 - Rule of thumb: convert when distinct values are well under ~50% of rows; high-cardinality columns (free text, IDs) gain nothing and may use more memory.
 - Pass `observed=True` to `groupby` on categoricals to avoid emitting rows for unobserved categories (the default since pandas 3.0).
 - Assigning a value outside the declared categories raises `TypeError`; add it first with `cat.add_categories`. This is a feature: unexpected labels fail fast.
@@ -50,4 +51,5 @@ df["region"] = df["region"].astype("category")
 - Access codes with `df["region"].cat.codes` when a compact integer representation is needed for a model input.
 
 ## References
+
 - [pandas User Guide - Categorical data](https://pandas.pydata.org/docs/user_guide/categorical.html)

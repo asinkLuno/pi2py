@@ -1,13 +1,11 @@
----
-title: Linting with Ruff
-impact: CRITICAL
-impactDescription: Fast, comprehensive linting
-tags: [ruff, linting, pyproject.toml, configuration]
----
+______________________________________________________________________
+
+## title: Linting with Ruff impact: CRITICAL impactDescription: Fast, comprehensive linting tags: [ruff, linting, pyproject.toml, configuration]
 
 # Linting with Ruff [CRITICAL]
 
 ## Description
+
 Ruff is an extremely fast Python linter written in Rust. It replaces flake8, isort, pyupgrade, and many other tools with a single, unified linter. Configure it in `pyproject.toml` for consistent code quality.
 
 ## Basic Configuration
@@ -112,6 +110,7 @@ ruff check . --statistics       # Show rule counts
 | S112 | flake8-bandit | Silent try/except/continue |
 
 ## Notes
+
 - Always specify `target-version` to match your project's minimum Python
 - Enable `BLE001`, `S110`, and `S112`, with `check-typed-exception = true`, to detect broad handlers and silent `pass` or `continue`
 - Ruff permits broad handlers that call `logging.exception`; review them to ensure they are explicit application boundaries rather than swallowed failures
@@ -120,5 +119,6 @@ ruff check . --statistics       # Show rule counts
 - Use `per-file-ignores` instead of global `ignore` when possible
 
 ## References
+
 - [Ruff Documentation](https://docs.astral.sh/ruff/)
 - [Ruff Rules](https://docs.astral.sh/ruff/rules/)

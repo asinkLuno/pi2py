@@ -1,16 +1,15 @@
----
-title: Use Property Instead of Getters
-impact: MEDIUM
-impactDescription: Pythonic attribute access with encapsulation
-tags: [oop, property, encapsulation, pythonic]
----
+______________________________________________________________________
+
+## title: Use Property Instead of Getters impact: MEDIUM impactDescription: Pythonic attribute access with encapsulation tags: [oop, property, encapsulation, pythonic]
 
 # Use Property Instead of Getters [MEDIUM]
 
 ## Description
+
 Python's `@property` decorator provides attribute-style access while allowing custom logic. This is more Pythonic than Java-style getter/setter methods and allows adding validation or computation without changing the API.
 
 ## Bad Example
+
 ```python
 class Circle:
     def __init__(self, radius: float) -> None:
@@ -36,6 +35,7 @@ area = circle.get_area()
 ```
 
 ## Good Example
+
 ```python
 import math
 
@@ -96,6 +96,7 @@ class DataAnalysis:
 ```
 
 ## Notes
+
 - **Don't wrap every attribute in a property.** Expose plain attributes by default; because attribute access and property access look identical to callers, you can convert a plain attribute into a property later *without breaking the API*. Adding a pass-through getter/setter that does nothing is just the Java anti-pattern in disguise.
 - Properties start simple and add validation later without API changes
 - In `__init__`, assign through the setter (`self.radius = value`) rather than the backing field (`self._radius = value`) so validation isn't bypassed
@@ -104,5 +105,6 @@ class DataAnalysis:
 - Avoid heavy computation in properties unless cached—users expect fast attribute access
 
 ## References
+
 - [Python Docs - property](https://docs.python.org/3/library/functions.html#property)
 - [Python Docs - functools.cached_property](https://docs.python.org/3/library/functools.html#functools.cached_property)

@@ -1,16 +1,15 @@
----
-title: Place Fixtures in the Nearest conftest.py
-impact: HIGH
-impactDescription: Keeps fixture origins discoverable as suites grow
-tags: [fixtures, conftest, organization]
----
+______________________________________________________________________
+
+## title: Place Fixtures in the Nearest conftest.py impact: HIGH impactDescription: Keeps fixture origins discoverable as suites grow tags: [fixtures, conftest, organization]
 
 # Place Fixtures in the Nearest conftest.py [HIGH]
 
 ## Description
+
 Define a fixture at the narrowest level where all its users live: in the test file itself if only that file uses it, in the nearest `conftest.py` if a directory shares it, and in the root `conftest.py` only for genuinely suite-wide resources. Dumping everything into the root conftest creates a grab-bag where nobody can tell which fixtures are safe to change, and every test pays the cognitive cost of hundreds of irrelevant fixtures.
 
 ## Bad Example
+
 ```python
 # tests/conftest.py — 800-line root conftest used by everything
 @pytest.fixture
@@ -27,6 +26,7 @@ def admin_user() -> User: ...
 ```
 
 ## Good Example
+
 ```
 tests/
 ├── conftest.py            # suite-wide only: db_session, app config
@@ -52,10 +52,12 @@ def stripe_webhook_payload() -> dict:
 ```
 
 ## Notes
+
 - conftest.py fixtures are auto-discovered by every test at or below that directory — no imports needed or allowed
 - Promote a fixture upward only when a second location actually needs it (YAGNI applies to fixtures)
 - A lower conftest can override a same-named fixture from a higher one; use sparingly — it surprises readers
 - `pytest --fixtures tests/api/` lists every fixture visible to a directory, with origin file
 
 ## References
+
 - [pytest - conftest.py: sharing fixtures across multiple files](https://docs.pytest.org/en/stable/how-to/fixtures.html#scope-sharing-fixtures-across-classes-modules-packages-or-session)

@@ -1,16 +1,15 @@
----
-title: Bound and Paginate Every List Endpoint
-impact: HIGH
-impactDescription: Constant memory and latency per request regardless of table size
-tags: [api, pagination, keyset, performance, sqlalchemy]
----
+______________________________________________________________________
+
+## title: Bound and Paginate Every List Endpoint impact: HIGH impactDescription: Constant memory and latency per request regardless of table size tags: [api, pagination, keyset, performance, sqlalchemy]
 
 # Bound and Paginate Every List Endpoint [HIGH]
 
 ## Description
+
 An endpoint that returns every matching row works in development and fails once the table grows: the database scans, the worker holds every row, and the client downloads megabytes. Every collection endpoint needs a server-enforced maximum page size and a stable sort order. Prefer keyset pagination, `WHERE id > :cursor ORDER BY id LIMIT :n`, which stays fast on deep pages and does not skip or repeat rows while data changes.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/invoices", dependencies=[Depends(get_current_user)])
 
@@ -28,6 +27,7 @@ async def list_invoices(
 ```
 
 ## Good Example
+
 ```python
 from typing import Annotated
 
@@ -68,6 +68,7 @@ async def list_invoices(
 ```
 
 ## Notes
+
 - Order by a unique key so pages are deterministic. For a composite key such as `(created_at, id)`, compare with `tuple_(Invoice.created_at, Invoice.id) > (cursor_created_at, cursor_id)`.
 - Encode composite cursors as opaque base64 strings so clients pass them back instead of building them, and validate them when decoding.
 - Avoid `COUNT(*)` totals on every request for large tables; `next_cursor` is enough to drive "load more".
@@ -76,5 +77,6 @@ async def list_invoices(
 - Index the filter and keyset columns together, for example `(owner_id, id)`.
 
 ## References
+
 - [FastAPI - Query Parameters and String Validations](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/)
 - [Use The Index, Luke - Paging Through Results](https://use-the-index-luke.com/no-offset)

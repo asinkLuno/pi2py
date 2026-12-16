@@ -252,7 +252,11 @@ async def test_skill_argument_injects_for_one_prompt_only(
 
     class FakeProcess:
         async def request(
-            self, command: str, payload: dict, *, timeout: float | None = None  # noqa: ASYNC109
+            self,
+            command: str,
+            payload: dict,
+            *,
+            timeout: float | None = None,  # noqa: ASYNC109
         ) -> dict:
             captured.append(payload)
             return {"content": "ok"}

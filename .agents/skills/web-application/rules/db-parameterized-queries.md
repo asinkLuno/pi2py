@@ -1,16 +1,15 @@
----
-title: Never Build SQL with String Formatting
-impact: CRITICAL
-impactDescription: SQL injection is impossible by construction
-tags: [database, sql-injection, sqlalchemy, security, text]
----
+______________________________________________________________________
+
+## title: Never Build SQL with String Formatting impact: CRITICAL impactDescription: SQL injection is impossible by construction tags: [database, sql-injection, sqlalchemy, security, text]
 
 # Never Build SQL with String Formatting [CRITICAL]
 
 ## Description
+
 SQL built with f-strings, `%`, `+`, or `.format()` from request data is injectable, even for values that look harmless such as IDs, search terms, and sort fields; wrapping the string in `text()` does not help. Use SQLAlchemy expressions, which always bind values, or `text()` with named `:params` for hand-written SQL. Identifiers such as column names cannot be bound; map user input onto a fixed whitelist of columns.
 
 ## Bad Example
+
 ```python
 from sqlalchemy import text
 
@@ -26,6 +25,7 @@ async def search_users(q: str, sort: str, session: SessionDep) -> list[UserRead]
 ```
 
 ## Good Example
+
 ```python
 from enum import StrEnum
 from typing import Annotated
@@ -69,6 +69,7 @@ async def count_recent_logins(session: AsyncSession, since: datetime) -> int:
 ```
 
 ## Notes
+
 - Binding works for values only. `ORDER BY :column` sorts by a constant string; use an `Enum` plus a mapping to column objects for sortable fields.
 - For `IN` lists use `User.id.in_(ids)`, or `bindparam("ids", expanding=True)` inside `text()`.
 - Bound parameters stop injection, but `%` and `_` in a `LIKE` pattern are still wildcards; `contains`, `icontains`, `startswith`, and `endswith` accept `autoescape=True`.
@@ -76,6 +77,7 @@ async def count_recent_logins(session: AsyncSession, since: datetime) -> int:
 - Ruff `S608` flags SQL built from strings.
 
 ## References
+
 - [SQLAlchemy - Using Textual SQL](https://docs.sqlalchemy.org/en/20/tutorial/dbapi_transactions.html#sending-parameters)
 - [SQLAlchemy - ColumnOperators.icontains](https://docs.sqlalchemy.org/en/20/core/sqlelement.html#sqlalchemy.sql.expression.ColumnOperators.icontains)
 - [OWASP SQL Injection Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html)

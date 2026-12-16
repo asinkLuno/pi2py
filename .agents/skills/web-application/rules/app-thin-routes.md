@@ -1,16 +1,15 @@
----
-title: Keep Route Functions Thin and Inject Dependencies with Annotated
-impact: HIGH
-impactDescription: Business logic reusable and testable without HTTP
-tags: [app-structure, fastapi, depends, annotated, service-layer]
----
+______________________________________________________________________
+
+## title: Keep Route Functions Thin and Inject Dependencies with Annotated impact: HIGH impactDescription: Business logic reusable and testable without HTTP tags: [app-structure, fastapi, depends, annotated, service-layer]
 
 # Keep Route Functions Thin and Inject Dependencies with Annotated [HIGH]
 
 ## Description
+
 A route function is the HTTP adapter: it declares inputs, authentication, and the response model, calls a service function, and converts the result. When token parsing, queries, business rules, external calls, and commits pile up inside the route, the logic cannot be reused from a worker or CLI and tests need the full HTTP stack. Put use-case logic in plain async functions that receive their dependencies as parameters, and declare shared dependencies once as `Annotated` aliases.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/invoices")
 
@@ -35,6 +34,7 @@ async def pay_invoice(
 ```
 
 ## Good Example
+
 ```python
 # app/deps.py: declared once, reused by every router
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -79,6 +79,7 @@ async def pay(
 ```
 
 ## Notes
+
 - `Annotated[T, Depends(...)]` aliases keep signatures short, are reused across routers, and give type checkers the real type; prefer them to `param: T = Depends(...)` defaults.
 - Services take plain values (`owner_id`, `now`), not `Request`. Passing the time in keeps time-dependent logic testable (see `coding-standards/design-pure-functions`).
 - Services raise domain errors and routes do not catch them; exception handlers translate them (see `api-error-responses`).
@@ -86,5 +87,6 @@ async def pay(
 - A one-line read can query directly in the route. Extract a service when there is logic, more than one step, or reuse; do not add pass-through layers or repository classes that only forward calls (see `coding-standards/design-philosophy`).
 
 ## References
+
 - [FastAPI - Dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/)
 - [FastAPI - Bigger Applications - Multiple Files](https://fastapi.tiangolo.com/tutorial/bigger-applications/)

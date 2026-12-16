@@ -1,13 +1,11 @@
----
-title: Software Design Philosophy
-impact: HIGH
-impactDescription: Maintainable, pragmatic code
-tags: [design, dry, yagni, kiss, philosophy]
----
+______________________________________________________________________
+
+## title: Software Design Philosophy impact: HIGH impactDescription: Maintainable, pragmatic code tags: [design, dry, yagni, kiss, philosophy]
 
 # Software Design Philosophy [HIGH]
 
 ## Description
+
 Core principles that guide good software design. These principles help avoid over-engineering, reduce maintenance burden, and keep code understandable.
 
 ## DRY - Don't Repeat Yourself
@@ -108,11 +106,13 @@ result = "hello"[::-1]
 | Premature abstraction | YAGNI + KISS - wait for real need |
 
 ## Notes
+
 - These principles can conflict—use judgment
 - DRY without need leads to premature abstraction (violates YAGNI)
 - Over-simplification can lead to duplication (violates DRY)
 - When in doubt, start simple and refactor when patterns emerge
 
 ## References
+
 - [The Pragmatic Programmer](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/)
 - [Martin Fowler - YAGNI](https://martinfowler.com/bliki/Yagni.html)

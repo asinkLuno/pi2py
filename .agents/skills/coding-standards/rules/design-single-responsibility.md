@@ -1,16 +1,15 @@
----
-title: Single Responsibility Principle
-impact: HIGH
-impactDescription: Improved maintainability and testability
-tags: [design, solid, srp, maintainability]
----
+______________________________________________________________________
+
+## title: Single Responsibility Principle impact: HIGH impactDescription: Improved maintainability and testability tags: [design, solid, srp, maintainability]
 
 # Single Responsibility Principle [HIGH]
 
 ## Description
+
 A class or function should have only one reason to change. When a unit of code handles multiple responsibilities, changes to one responsibility may inadvertently affect others, making the code harder to maintain and test.
 
 ## Bad Example
+
 ```python
 class UserManager:
     def __init__(self, db_connection) -> None:
@@ -38,6 +37,7 @@ class UserManager:
 ```
 
 ## Good Example
+
 ```python
 from dataclasses import dataclass
 
@@ -86,6 +86,7 @@ class UserService:
 ```
 
 ## Notes
+
 - Signs of SRP violation: "and" in class descriptions, multiple unrelated imports, large classes
 - Each component can now be tested in isolation
 - Changes to email logic won't affect password hashing
@@ -94,4 +95,5 @@ class UserService:
 - Hash passwords with a dedicated slow algorithm (argon2, bcrypt, scrypt), never a bare `hashlib` digest—the example above flags this
 
 ## References
+
 - [Clean Code by Robert C. Martin](https://www.oreilly.com/library/view/clean-code-a/9780136083238/)

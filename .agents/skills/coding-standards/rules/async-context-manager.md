@@ -1,16 +1,15 @@
----
-title: Resource Management with async with
-impact: HIGH
-impactDescription: Prevent resource leaks + guaranteed cleanup
-tags: [async, asyncio, context-manager, resource-management]
----
+______________________________________________________________________
+
+## title: Resource Management with async with impact: HIGH impactDescription: Prevent resource leaks + guaranteed cleanup tags: [async, asyncio, context-manager, resource-management]
 
 # Resource Management with async with [HIGH]
 
 ## Description
+
 Async resources (DB connections, HTTP sessions, files, etc.) should be managed with `async with` to ensure cleanup even when exceptions occur. Manual `close()` calls risk resource leaks on errors.
 
 ## Bad Example
+
 ```python
 import aiohttp
 
@@ -32,6 +31,7 @@ async def query_db() -> list[dict]:
 ```
 
 ## Good Example
+
 ```python
 import aiohttp
 
@@ -56,11 +56,13 @@ async def process_with_resources() -> None:
 ```
 
 ## Notes
+
 - Custom classes can implement `__aenter__` and `__aexit__` to become async context managers
 - `contextlib.asynccontextmanager` decorator simplifies creation
 - Python 3.10+ allows grouping multiple `async with` resources in parentheses
 - Can mix with synchronous `with` statements
 
 ## References
+
 - [Python Docs - async with](https://docs.python.org/3/reference/compound_stmts.html#async-with)
 - [contextlib.asynccontextmanager](https://docs.python.org/3/library/contextlib.html#contextlib.asynccontextmanager)

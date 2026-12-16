@@ -61,7 +61,9 @@ async def test_agent_streams_events() -> None:
 async def test_print_response_renders_to_console() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, instructions=["Answer in Chinese."])
     buf = io.StringIO()
-    reply = await agent.stream("用一句话解释什么是 JSONL 协议").print(console=Console(file=buf, width=80))
+    reply = await agent.stream("用一句话解释什么是 JSONL 协议").print(
+        console=Console(file=buf, width=80)
+    )
     assert buf.getvalue().strip()
     assert reply.content.strip()
 

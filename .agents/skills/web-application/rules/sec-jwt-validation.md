@@ -1,16 +1,15 @@
----
-title: Validate JWTs with a Pinned Algorithm and Required Claims
-impact: CRITICAL
-impactDescription: Forged, expired, and wrong-audience tokens are rejected
-tags: [security, jwt, pyjwt, authentication, oauth2]
----
+______________________________________________________________________
+
+## title: Validate JWTs with a Pinned Algorithm and Required Claims impact: CRITICAL impactDescription: Forged, expired, and wrong-audience tokens are rejected tags: [security, jwt, pyjwt, authentication, oauth2]
 
 # Validate JWTs with a Pinned Algorithm and Required Claims [CRITICAL]
 
 ## Description
+
 `jwt.decode` checks only what you ask it to. A token without `exp` stays valid forever, a token issued for another service is accepted unless the audience is checked, and taking `algorithms` from the token header hands the choice to the attacker (`alg=none`, RS256/HS256 key confusion). Pin the algorithm, require `exp`, `iat`, `sub`, `iss`, and `aud`, keep access tokens short-lived, and turn every `InvalidTokenError` into a 401.
 
 ## Bad Example
+
 ```python
 import jwt
 
@@ -30,6 +29,7 @@ def peek_user_id(token: str) -> int:
 ```
 
 ## Good Example
+
 ```python
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -92,6 +92,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 ```
 
 ## Notes
+
 - Load the HS256 secret from settings as a `SecretStr` with `min_length=32` (see `config-typed-settings`); generate it with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 - When other services verify your tokens, use RS256 or ES256 so they only hold the public key; pin `algorithms=["RS256"]` and fetch keys with `jwt.PyJWKClient` from the issuer's JWKS endpoint.
 - JWTs cannot be revoked before `exp`. Keep access tokens short (5-15 minutes), load the user and check `is_active` on each request as above, and use refresh tokens or server-side sessions for long logins.
@@ -100,6 +101,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 - If tokens travel in cookies instead of the `Authorization` header, set `HttpOnly`, `Secure`, and `SameSite`, and protect state-changing requests against CSRF.
 
 ## References
+
 - [PyJWT - Usage Examples](https://pyjwt.readthedocs.io/en/stable/usage.html)
 - [RFC 8725 - JSON Web Token Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725)
 - [FastAPI - OAuth2 with Password (and hashing), Bearer with JWT tokens](https://fastapi.tiangolo.com/tutorial/security/oauth2-jwt/)

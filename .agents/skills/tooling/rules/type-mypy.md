@@ -1,13 +1,11 @@
----
-title: Type Checking with Mypy
-impact: HIGH
-impactDescription: Static type safety
-tags: [mypy, type-checking, typing, pyproject.toml]
----
+______________________________________________________________________
+
+## title: Type Checking with Mypy impact: HIGH impactDescription: Static type safety tags: [mypy, type-checking, typing, pyproject.toml]
 
 # Type Checking with Mypy [HIGH]
 
 ## Description
+
 Mypy is a static type checker for Python. It catches type errors at development time, improving code reliability and enabling better IDE support. Configure it in `pyproject.toml` for consistent type checking.
 
 ## Basic Configuration
@@ -98,6 +96,7 @@ mypy --install-types      # Auto-install missing stubs
 ```
 
 ## Notes
+
 - New projects should start with `strict = true`
 - Use `mypy.overrides` for per-module settings
 - Install type stubs: `pip install types-requests types-redis`
@@ -105,5 +104,6 @@ mypy --install-types      # Auto-install missing stubs
 - Use `reveal_type(expr)` for debugging type inference
 
 ## References
+
 - [Mypy Documentation](https://mypy.readthedocs.io/)
 - [Mypy Configuration](https://mypy.readthedocs.io/en/stable/config_file.html)

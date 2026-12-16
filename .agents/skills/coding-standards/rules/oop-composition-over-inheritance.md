@@ -1,16 +1,15 @@
----
-title: Prefer Composition Over Inheritance
-impact: MEDIUM
-impactDescription: More flexible and maintainable class design
-tags: [oop, composition, inheritance, flexibility]
----
+______________________________________________________________________
+
+## title: Prefer Composition Over Inheritance impact: MEDIUM impactDescription: More flexible and maintainable class design tags: [oop, composition, inheritance, flexibility]
 
 # Prefer Composition Over Inheritance [MEDIUM]
 
 ## Description
+
 Inheritance creates tight coupling between classes and can lead to fragile hierarchies. Composition (having objects contain other objects) provides more flexibility, allows combining behaviors, and makes changes easier without affecting other classes.
 
 ## Bad Example
+
 ```python
 class Animal:
     def move(self) -> None:
@@ -39,6 +38,7 @@ class TechnicalSeniorManager(SeniorManager):  # Explosion of classes
 ```
 
 ## Good Example
+
 ```python
 from typing import Protocol
 
@@ -85,10 +85,12 @@ manager = Employee("Alice", [ManagementRole(), TechnicalRole()])
 ```
 
 ## Notes
+
 - Use inheritance for true "is-a" relationships with shared implementation
 - Use composition for "has-a" relationships and when behaviors might change
 - Prefer small, focused classes that do one thing well
 - Mixins can be a middle ground but use sparingly
 
 ## References
+
 - [Design Patterns: Favor Composition Over Inheritance](https://en.wikipedia.org/wiki/Composition_over_inheritance)

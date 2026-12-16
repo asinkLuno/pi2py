@@ -1,13 +1,11 @@
----
-title: Package Management with uv
-impact: MEDIUM
-impactDescription: 10-100x faster dependency management
-tags: [uv, package-management, pip, virtualenv, lock-file]
----
+______________________________________________________________________
+
+## title: Package Management with uv impact: MEDIUM impactDescription: 10-100x faster dependency management tags: [uv, package-management, pip, virtualenv, lock-file]
 
 # Package Management with uv [MEDIUM]
 
 ## Description
+
 uv is an extremely fast Python package manager written in Rust by Astral. It's 10-100x faster than pip/pip-tools/virtualenv and replaces them all. Prefer its **project workflow** (`uv add`/`uv lock`/`uv sync`) built around `pyproject.toml` and the native `uv.lock`; a pip-compatible interface (`uv pip ...`) is also available for existing setups.
 
 ## Install
@@ -91,6 +89,7 @@ For new projects prefer the project workflow above; `uv.lock` is cross-platform 
 maintained automatically by `uv add`/`uv sync`, so you don't recompile by hand.
 
 ## Notes
+
 - uv uses a global cache, making repeated installs instant
 - Commit `uv.lock` (project workflow) or your `requirements.lock` (pip mode); never commit `.venv/`
 - `uv sync --locked` in CI fails if `uv.lock` is stale. Use `uv sync --frozen` only when you intentionally want to skip freshness checks and trust the existing lock file.
@@ -98,5 +97,6 @@ maintained automatically by `uv add`/`uv sync`, so you don't recompile by hand.
 - Run `uv lock --upgrade` regularly for security patches
 
 ## References
+
 - [uv Documentation](https://docs.astral.sh/uv/)
 - [uv GitHub](https://github.com/astral-sh/uv)

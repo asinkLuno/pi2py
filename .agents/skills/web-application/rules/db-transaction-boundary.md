@@ -1,16 +1,15 @@
----
-title: Commit Once per Use Case, Not in Helpers or Dependency Teardown
-impact: CRITICAL
-impactDescription: No partial writes, and a failed commit never returns 200
-tags: [database, transactions, sqlalchemy, unit-of-work, fastapi]
----
+______________________________________________________________________
+
+## title: Commit Once per Use Case, Not in Helpers or Dependency Teardown impact: CRITICAL impactDescription: No partial writes, and a failed commit never returns 200 tags: [database, transactions, sqlalchemy, unit-of-work, fastapi]
 
 # Commit Once per Use Case, Not in Helpers or Dependency Teardown [CRITICAL]
 
 ## Description
+
 A request that changes data should succeed or fail as one transaction. Helpers that each call `commit()` leave the first half persisted when a later step fails. Committing after `yield` in the session dependency is worse: by default FastAPI runs that code after the response is sent, so a failed commit reaches the client as `200 OK`. Let helpers only add and modify objects, and commit once, explicitly, in the function that owns the use case.
 
 ## Bad Example
+
 ```python
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     async with request.app.state.sessionmaker() as session:
@@ -31,6 +30,7 @@ async def add_lines(
 ```
 
 ## Good Example
+
 ```python
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     async with request.app.state.sessionmaker() as session:
@@ -63,6 +63,7 @@ async def create_lines(
 ```
 
 ## Notes
+
 - If you want the dependency to own one transaction per request, open it with `async with sessionmaker.begin() as session: yield session` and declare `Depends(get_session, scope="function")` (FastAPI 0.121+), which runs the teardown before the response is sent so a failed commit becomes a 500. Change the `SessionDep` alias itself so every user shares the same scope and session; a `yield` dependency with the default scope cannot depend on a `scope="function"` dependency.
 - `async with session.begin():` inside a service raises if the session already started a transaction, which happens as soon as a dependency such as `get_current_user` runs a query. A single explicit `await session.commit()` works in every case.
 - Use `await session.flush()` when you need generated IDs or want constraint errors early; it sends SQL inside the open transaction without committing.
@@ -70,5 +71,6 @@ async def create_lines(
 - Side effects that must only happen after the data is saved (emails, queue messages) go after `commit()`, or into an outbox table written in the same transaction.
 
 ## References
+
 - [SQLAlchemy - Managing Transactions](https://docs.sqlalchemy.org/en/20/orm/session_transaction.html)
 - [FastAPI - Dependencies with yield: Early exit and scope](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/#early-exit-and-scope)

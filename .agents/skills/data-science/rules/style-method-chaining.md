@@ -1,16 +1,15 @@
----
-title: Express Transformations as Method Chains
-impact: MEDIUM
-impactDescription: Readable pipelines with no half-transformed intermediate variables to mismanage
-tags: [pandas, style, assign, pipe, method-chaining]
----
+______________________________________________________________________
+
+## title: Express Transformations as Method Chains impact: MEDIUM impactDescription: Readable pipelines with no half-transformed intermediate variables to mismanage tags: [pandas, style, assign, pipe, method-chaining]
 
 # Express Transformations as Method Chains [MEDIUM]
 
 ## Description
+
 A sequence of column assignments and filters on a mutable `df` interleaves reads and writes, forces the reader to track which columns exist at each line, and invites reuse of a half-transformed frame. Chaining `assign`, boolean indexing, `rename`, `pipe`, and friends makes a transformation a single expression: inputs at the top, output at the bottom, every step visible. `pipe` lets you insert your own functions without breaking the chain.
 
 ## Bad Example
+
 ```python
 import pandas as pd
 
@@ -25,6 +24,7 @@ df2 = df2.sort_values("total_revenue", ascending=False)
 ```
 
 ## Good Example
+
 ```python
 import pandas as pd
 
@@ -47,6 +47,7 @@ monthly = (
 ```
 
 ## Notes
+
 - Use `lambda d: ...` inside `assign` and `.loc` when a step depends on a column created earlier in the same chain; the lambda receives the intermediate frame.
 - Wrap the chain in parentheses and put one method per line; this is the layout `ruff format` preserves.
 - Break long chains into named functions joined with `pipe` rather than into intermediate variables. Each function then takes a frame and returns a frame, which is easy to unit test.
@@ -54,5 +55,6 @@ monthly = (
 - Prefer boolean indexing with a lambda over `query`/`eval` strings so column references stay as Python code that linters and type checkers can see.
 
 ## References
+
 - [pandas API - DataFrame.assign](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.assign.html)
 - [pandas API - DataFrame.pipe](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.pipe.html)

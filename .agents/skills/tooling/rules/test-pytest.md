@@ -1,13 +1,11 @@
----
-title: Testing with Pytest
-impact: HIGH
-impactDescription: Reliable test execution
-tags: [pytest, testing, fixtures, coverage]
----
+______________________________________________________________________
+
+## title: Testing with Pytest impact: HIGH impactDescription: Reliable test execution tags: [pytest, testing, fixtures, coverage]
 
 # Testing with Pytest [HIGH]
 
 ## Description
+
 Pytest is the standard Python testing framework. Configure it in `pyproject.toml` for consistent test execution, effective fixtures, parametrized tests, and coverage reporting.
 
 ## Basic Configuration
@@ -138,6 +136,7 @@ pytest --cov-report=html    # HTML coverage report
 ```
 
 ## Notes
+
 - Put shared fixtures in `conftest.py` (auto-discovered)
 - Use `yield` for setup/teardown in one fixture
 - Use `ids` parameter for readable test names
@@ -145,5 +144,6 @@ pytest --cov-report=html    # HTML coverage report
 - 80% coverage is reasonable; don't chase 100%
 
 ## References
+
 - [Pytest Documentation](https://docs.pytest.org/)
 - [pytest-cov](https://pytest-cov.readthedocs.io/)

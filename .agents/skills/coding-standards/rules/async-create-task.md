@@ -1,16 +1,15 @@
----
-title: Proper Background Task Creation
-impact: HIGH
-impactDescription: Prevent GC issues by holding task references
-tags: [async, asyncio, task, background]
----
+______________________________________________________________________
+
+## title: Proper Background Task Creation impact: HIGH impactDescription: Prevent GC issues by holding task references tags: [async, asyncio, task, background]
 
 # Proper Background Task Creation [HIGH]
 
 ## Description
+
 Tasks created with `asyncio.create_task()` may be garbage collected and cancelled before completion if no reference is held. Additionally, exceptions in "fire-and-forget" tasks are never raised to your code—they only surface as a `Task exception was never retrieved` message logged when the task object is finalized, which is easy to miss.
 
 ## Bad Example
+
 ```python
 import asyncio
 
@@ -23,6 +22,7 @@ async def main() -> None:
 ```
 
 ## Good Example
+
 ```python
 import asyncio
 import logging
@@ -69,6 +69,7 @@ async def main_modern() -> None:
 ```
 
 ## Notes
+
 - Annotate the reference holder as `set[asyncio.Task[None]]` (builtin generic, Python 3.9+). Do **not** use `collections.abc.Set` for this—it is the immutable abstract type and does not expose `add()`/`discard()`.
 - `task.add_done_callback()` registers handlers for task completion; retrieve `task.result()` or `task.exception()` there so failures are reported deterministically.
 - A done callback is an explicit task-supervisor boundary: report unexpected failures there rather than silently discarding the result.
@@ -77,5 +78,6 @@ async def main_modern() -> None:
 - Enable warnings during debug with `asyncio.get_running_loop().set_debug(True)`
 
 ## References
+
 - [Python Docs - asyncio.create_task](https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task)
-- [PEP 654 - Exception Groups and except*](https://peps.python.org/pep-0654/)
+- [PEP 654 - Exception Groups and except\*](https://peps.python.org/pep-0654/)

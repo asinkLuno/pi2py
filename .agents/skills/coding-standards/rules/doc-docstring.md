@@ -1,16 +1,15 @@
----
-title: Document Public APIs with Google Style Docstrings
-impact: HIGH
-impactDescription: Clear API contracts for humans, agents, and generated documentation
-tags: [documentation, docstring, public-api, google-style]
----
+______________________________________________________________________
+
+## title: Document Public APIs with Google Style Docstrings impact: HIGH impactDescription: Clear API contracts for humans, agents, and generated documentation tags: [documentation, docstring, public-api, google-style]
 
 # Document Public APIs with Google Style Docstrings [HIGH]
 
 ## Description
+
 Public modules, classes, functions, methods, and exceptions should include concise Google style docstrings. A docstring is part of the API contract: it explains intent, parameters, return values, raised exceptions, and important side effects that are not obvious from the signature.
 
 ## Bad Example
+
 ```python
 def charge(customer, amount, currency, capture=True):
     result = gateway.create_charge(customer.id, amount, currency, capture)
@@ -26,6 +25,7 @@ class InvoiceService:
 ```
 
 ## Good Example
+
 ```python
 from decimal import Decimal
 
@@ -79,11 +79,13 @@ class InvoiceService:
 ```
 
 ## Notes
+
 - Focus on public API behavior, invariants, side effects, and failure modes.
 - Do not restate every type annotation in prose; explain meaning and constraints.
 - Private helpers can omit docstrings when their purpose is obvious from the name and local context.
 - Keep docstrings current when behavior, parameters, or exceptions change.
 
 ## References
+
 - [Python Docs - Documentation Strings](https://docs.python.org/3/tutorial/controlflow.html#documentation-strings)
 - [Google Python Style Guide - Comments and Docstrings](https://google.github.io/styleguide/pyguide.html#38-comments-and-docstrings)

@@ -1,16 +1,15 @@
----
-title: Generate Tokens with the secrets Module and Compare in Constant Time
-impact: CRITICAL
-impactDescription: Unguessable tokens, no plaintext at rest, no timing leaks
-tags: [security, tokens, secrets, hmac, api-keys]
----
+______________________________________________________________________
+
+## title: Generate Tokens with the secrets Module and Compare in Constant Time impact: CRITICAL impactDescription: Unguessable tokens, no plaintext at rest, no timing leaks tags: [security, tokens, secrets, hmac, api-keys]
 
 # Generate Tokens with the secrets Module and Compare in Constant Time [CRITICAL]
 
 ## Description
+
 Reset tokens, API keys, invite codes, and webhook secrets must be unpredictable. `random` is a Mersenne Twister whose future output can be reconstructed from observed values; use `secrets`, which reads the OS CSPRNG. Store only a hash of each issued token, give it an expiry, and compare presented secrets with `hmac.compare_digest`, because `==` returns at the first differing byte and leaks how much of a guess was right.
 
 ## Bad Example
+
 ```python
 import hashlib
 import hmac
@@ -30,6 +29,7 @@ def verify_webhook(body: bytes, signature: str, secret: bytes) -> bool:
 ```
 
 ## Good Example
+
 ```python
 import hashlib
 import hmac
@@ -71,6 +71,7 @@ def verify_webhook(body: bytes, signature: str, secret: bytes) -> bool:
 ```
 
 ## Notes
+
 - Looking a token up by its hash needs no `compare_digest`: the attacker cannot predict the hash being matched. Use `compare_digest` whenever Python compares a presented secret with an expected one (signatures, static API keys, CSRF tokens).
 - Use at least 32 bytes: `secrets.token_urlsafe(32)` for URLs and headers, `secrets.token_hex(32)` where only hex is allowed.
 - Make reset and invite tokens single-use and short-lived, and invalidate outstanding reset tokens when the password changes. Consume a token with one conditional `UPDATE ... RETURNING` (or `SELECT ... FOR UPDATE`); a plain select followed by an assignment lets two concurrent requests use the same token.
@@ -79,6 +80,7 @@ def verify_webhook(body: bytes, signature: str, secret: bytes) -> bool:
 - Passwords are the exception to "SHA-256 is enough": they are low-entropy and need Argon2 (see `sec-password-hashing`).
 
 ## References
+
 - [Python Documentation - secrets](https://docs.python.org/3/library/secrets.html)
 - [Python Documentation - hmac.compare_digest](https://docs.python.org/3/library/hmac.html#hmac.compare_digest)
 - [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)

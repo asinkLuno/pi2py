@@ -1,16 +1,15 @@
----
-title: Correlate Logs with a Request ID
-impact: MEDIUM
-impactDescription: Every log line of a failing request is findable from one ID
-tags: [observability, logging, request-id, contextvars, middleware]
----
+______________________________________________________________________
+
+## title: Correlate Logs with a Request ID impact: MEDIUM impactDescription: Every log line of a failing request is findable from one ID tags: [observability, logging, request-id, contextvars, middleware]
 
 # Correlate Logs with a Request ID [MEDIUM]
 
 ## Description
+
 Under concurrency, log lines from different requests interleave, and without a shared identifier you cannot reconstruct the one that failed. Assign a request ID in middleware (reuse a validated `X-Request-ID` from your proxy, or generate one), keep it in a `ContextVar`, attach it to every log record with a logging filter, and return it in the response header. Log through module loggers with structured `extra` fields, never `print`, and never log secrets, tokens, or whole request bodies.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/invoices", dependencies=[Depends(get_current_user)])
 
@@ -26,6 +25,7 @@ async def create_invoice(body: InvoiceCreate, request: Request) -> InvoiceRead:
 ```
 
 ## Good Example
+
 ```python
 # app/observability.py
 import logging
@@ -91,6 +91,7 @@ async def create_invoice(
 ```
 
 ## Notes
+
 - Validate incoming IDs (length and characters) before trusting them; they end up in log files and response headers.
 - The stdlib `Formatter` ignores `extra` fields that are not in its format string. In production, use a JSON formatter (`python-json-logger`) or `structlog` so fields like `invoice_id` become searchable.
 - Context variables are copied into tasks created during the request, including `asyncio.create_task` and `asyncio.to_thread`, so their logs carry the same ID. `call_next` runs the app in its own task as well, so streamed response bodies and `BackgroundTasks` keep the ID after the middleware has reset its own copy.
@@ -100,6 +101,7 @@ async def create_invoice(
 - The `asgi-correlation-id` package provides the same behavior as pure ASGI middleware, and OpenTelemetry's FastAPI instrumentation adds trace IDs that work across services.
 
 ## References
+
 - [Python Documentation - contextvars](https://docs.python.org/3/library/contextvars.html)
 - [Python Logging Cookbook - Adding contextual information](https://docs.python.org/3/howto/logging-cookbook.html#using-filters-to-impart-contextual-information)
 - [FastAPI - Middleware](https://fastapi.tiangolo.com/tutorial/middleware/)

@@ -1,16 +1,15 @@
----
-title: Share One httpx.AsyncClient with Explicit Timeouts
-impact: CRITICAL
-impactDescription: Connection reuse and bounded waits per upstream
-tags: [async, httpx, http-client, timeouts, lifespan]
----
+______________________________________________________________________
+
+## title: Share One httpx.AsyncClient with Explicit Timeouts impact: CRITICAL impactDescription: Connection reuse and bounded waits per upstream tags: [async, httpx, http-client, timeouts, lifespan]
 
 # Share One httpx.AsyncClient with Explicit Timeouts [CRITICAL]
 
 ## Description
+
 Creating an `httpx.AsyncClient` per call throws away connection pooling, paying a new TCP and TLS handshake each time, and leaks connections when the client is not closed. Create one client per upstream in the lifespan with a `base_url`, timeouts chosen for that upstream, and connection limits; close it on shutdown; and inject it through a dependency so tests can replace the transport. Treat upstream responses as untrusted: check the status and translate failures into your own exception.
 
 ## Bad Example
+
 ```python
 import httpx
 
@@ -28,6 +27,7 @@ async def pay(invoice_id: int, settings: SettingsDep) -> PaymentRead:
 ```
 
 ## Good Example
+
 ```python
 from typing import Annotated
 
@@ -79,6 +79,7 @@ async def charge(
 ```
 
 ## Notes
+
 - httpx applies a 5-second default to every timeout; set timeouts per upstream instead of inheriting it. `requests` has no default timeout at all and blocks the event loop (see `async-no-blocking-calls`).
 - Validate upstream payloads with a Pydantic model (`model_validate_json`): another service's response is a trust boundary too.
 - Map `PaymentGatewayError` to 502 or 503 in an exception handler without echoing the upstream body (see `api-error-responses`).
@@ -86,6 +87,7 @@ async def charge(
 - In tests, override `get_payments_client` with a client built on `httpx.MockTransport` (see `test-dependency-overrides`).
 
 ## References
+
 - [HTTPX - Clients](https://www.python-httpx.org/advanced/clients/)
 - [HTTPX - Timeouts](https://www.python-httpx.org/advanced/timeouts/)
 - [HTTPX - Resource Limits](https://www.python-httpx.org/advanced/resource-limits/)

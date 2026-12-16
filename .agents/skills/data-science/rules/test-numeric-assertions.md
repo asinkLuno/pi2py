@@ -1,16 +1,15 @@
----
-title: Compare Numeric Results with Tolerance-Aware Assertions
-impact: MEDIUM
-impactDescription: No flaky float comparisons; failures show the first mismatching element, not "False"
-tags: [numpy, pandas, testing, pytest, assert_allclose]
----
+______________________________________________________________________
+
+## title: Compare Numeric Results with Tolerance-Aware Assertions impact: MEDIUM impactDescription: No flaky float comparisons; failures show the first mismatching element, not "False" tags: [numpy, pandas, testing, pytest, assert_allclose]
 
 # Compare Numeric Results with Tolerance-Aware Assertions [MEDIUM]
 
 ## Description
+
 `assert result == expected` on arrays raises `ValueError: The truth value of an array is ambiguous`, and `(result == expected).all()` is both exact (fails on `0.1 + 0.2`) and uninformative (prints `False`). NumPy and pandas ship assertion helpers that compare with relative/absolute tolerance, handle NaN placement, check dtype and index, and print a diff of the first mismatches. Use them in every test that touches arrays or frames.
 
 ## Bad Example
+
 ```python
 import numpy as np
 
@@ -27,6 +26,7 @@ def test_summary() -> None:
 ```
 
 ## Good Example
+
 ```python
 import numpy as np
 import pandas as pd
@@ -58,6 +58,7 @@ def test_ids_exact() -> None:
 ```
 
 ## Notes
+
 - `np.testing.assert_allclose(actual, desired, rtol=1e-7, atol=0)`: set `atol` when expected values can be exactly zero, since relative tolerance alone cannot pass there.
 - `assert_array_equal` is for integer, boolean, and string arrays; both helpers treat NaN in the same position as equal.
 - `pd.testing.assert_frame_equal` / `assert_series_equal` check index, dtype, and column order by default; loosen deliberately with `check_dtype=False`, `check_like=True`, or `check_exact=False` and say why in the test.
@@ -65,5 +66,6 @@ def test_ids_exact() -> None:
 - Build expected frames inline in the test (or with a factory fixture, see `testing/fixture-factory`) rather than loading golden CSVs; CSV round-trips lose dtypes and index names.
 
 ## References
+
 - [NumPy - Test support (numpy.testing)](https://numpy.org/doc/stable/reference/routines.testing.html)
 - [pandas API - Testing](https://pandas.pydata.org/docs/reference/testing.html)

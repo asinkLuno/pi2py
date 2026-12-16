@@ -1,13 +1,11 @@
----
-title: Formatting with Ruff
-impact: HIGH
-impactDescription: Consistent code style
-tags: [ruff, formatting, black, isort]
----
+______________________________________________________________________
+
+## title: Formatting with Ruff impact: HIGH impactDescription: Consistent code style tags: [ruff, formatting, black, isort]
 
 # Formatting with Ruff [HIGH]
 
 ## Description
+
 Ruff's formatter is a drop-in replacement for Black, written in Rust for extreme speed. Combined with isort rules, it handles both code formatting and import organization in one tool.
 
 ## Basic Configuration
@@ -98,11 +96,13 @@ ruff check . --select=I --fix  # Fix import order
 ```
 
 ## Notes
+
 - Ruff format is compatible with Black's style
 - Use the same `line-length` for linting and formatting
 - `known-first-party` is usually auto-detected but explicit is better
 - No configuration is often best - embrace the defaults
 
 ## References
+
 - [Ruff Formatter](https://docs.astral.sh/ruff/formatter/)
 - [Ruff isort Rules](https://docs.astral.sh/ruff/rules/#isort-i)

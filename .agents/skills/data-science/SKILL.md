@@ -1,10 +1,13 @@
----
+______________________________________________________________________
+
 name: data-science
 description: NumPy and pandas best practices for data science and ML code covering vectorization, DataFrame indexing and mutation under Copy-on-Write, dtypes, schema validation with pandera, reproducible randomness, transformation style, array typing, and numeric testing. Use when writing, reviewing, or refactoring code that uses numpy, pandas, DataFrames, ndarrays, Jupyter notebooks, or data pipelines, or when the user asks about pandas/numpy performance or idioms.
 paths:
-  - "**/*.ipynb"
-  - "**/notebooks/**"
----
+
+- "\*\*/\*.ipynb"
+- "**/notebooks/**"
+
+______________________________________________________________________
 
 # Python Data Science
 
@@ -15,6 +18,7 @@ Numeric code has idioms that differ from general Python: loops are the anti-patt
 ## Categories
 
 ### Vectorization [CRITICAL]
+
 Keep computation in compiled NumPy/pandas code instead of the Python interpreter.
 
 | Rule | Description |
@@ -23,6 +27,7 @@ Keep computation in compiled NumPy/pandas code instead of the Python interpreter
 | [vec-no-incremental-growth](rules/vec-no-incremental-growth.md) | Build arrays and DataFrames once, not incrementally (O(n) vs O(n²)) |
 
 ### Indexing & Mutation [CRITICAL]
+
 Write to DataFrames in ways that are correct under Copy-on-Write and visible in the data flow.
 
 | Rule | Description |
@@ -31,6 +36,7 @@ Write to DataFrames in ways that are correct under Copy-on-Write and visible in 
 | [mut-no-inplace](rules/mut-no-inplace.md) | Avoid inplace=True |
 
 ### Data Types [HIGH]
+
 Make dtypes an explicit decision rather than an inference result.
 
 | Rule | Description |
@@ -40,6 +46,7 @@ Make dtypes an explicit decision rather than an inference result.
 | [dtype-numpy-explicit](rules/dtype-numpy-explicit.md) | Choose NumPy dtypes explicitly |
 
 ### Schema Validation [HIGH]
+
 Validate tabular data where it enters the system.
 
 | Rule | Description |
@@ -47,6 +54,7 @@ Validate tabular data where it enters the system.
 | [schema-pandera](rules/schema-pandera.md) | Validate DataFrames at boundaries with pandera |
 
 ### Reproducibility [HIGH]
+
 Make experiments repeatable and free of hidden global state.
 
 | Rule | Description |
@@ -54,6 +62,7 @@ Make experiments repeatable and free of hidden global state.
 | [repro-default-rng](rules/repro-default-rng.md) | Use an explicit Generator for randomness |
 
 ### Transformation Style [MEDIUM]
+
 Write DataFrame transformations that read top-to-bottom as a single pipeline.
 
 | Rule | Description |
@@ -62,6 +71,7 @@ Write DataFrame transformations that read top-to-bottom as a single pipeline.
 | [style-named-aggregation](rules/style-named-aggregation.md) | Use named aggregation in groupby |
 
 ### Typing [MEDIUM]
+
 Type hints that carry dtype and column information.
 
 | Rule | Description |
@@ -69,6 +79,7 @@ Type hints that carry dtype and column information.
 | [type-array-annotations](rules/type-array-annotations.md) | Annotate arrays and frames with precise types |
 
 ### Testing [MEDIUM]
+
 Assertions that fit floating-point arrays and DataFrames.
 
 | Rule | Description |
@@ -78,6 +89,7 @@ Assertions that fit floating-point arrays and DataFrames.
 ## Quick Reference
 
 ### Vectorization
+
 ```python
 # Whole-array operations, not loops / iterrows / apply(axis=1)
 df["total"] = df["price"] * df["qty"]
@@ -90,6 +102,7 @@ combined = pd.concat(frames, ignore_index=True)
 ```
 
 ### Indexing & Mutation
+
 ```python
 # .loc in one step; chained assignment never reaches df under Copy-on-Write
 df.loc[df["status"] == "pending", "priority"] = "high"
@@ -99,6 +112,7 @@ df = df.dropna(subset=["email"]).sort_values("created_at")
 ```
 
 ### Data Types
+
 ```python
 df = pd.read_csv(
     path,
@@ -110,6 +124,7 @@ embeddings = np.zeros((n, 768), dtype=np.float32)
 ```
 
 ### Schema Validation
+
 ```python
 import pandera.pandas as pa
 from pandera.typing import DataFrame, Series
@@ -128,6 +143,7 @@ def load_orders(path: str) -> DataFrame[OrderSchema]:
 ```
 
 ### Reproducibility
+
 ```python
 def run_experiment(seed: int) -> Result:
     rng = np.random.default_rng(seed)
@@ -139,6 +155,7 @@ def add_noise(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 ```
 
 ### Transformation Style
+
 ```python
 monthly = (
     pd.read_csv("sales.csv", parse_dates=["date"])
@@ -153,6 +170,7 @@ monthly = (
 ```
 
 ### Typing
+
 ```python
 import numpy.typing as npt
 
@@ -161,6 +179,7 @@ def to_float32(values: npt.ArrayLike) -> npt.NDArray[np.float32]:
 ```
 
 ### Testing
+
 ```python
 np.testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-12)
 pd.testing.assert_frame_equal(result_df, expected_df, check_like=True)

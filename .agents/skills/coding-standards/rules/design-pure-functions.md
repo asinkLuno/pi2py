@@ -1,16 +1,15 @@
----
-title: Prefer Pure Functions Without Side Effects
-impact: HIGH
-impactDescription: Predictable, testable, and parallelizable code
-tags: [design, functional, pure-functions, testing]
----
+______________________________________________________________________
+
+## title: Prefer Pure Functions Without Side Effects impact: HIGH impactDescription: Predictable, testable, and parallelizable code tags: [design, functional, pure-functions, testing]
 
 # Prefer Pure Functions Without Side Effects [HIGH]
 
 ## Description
+
 Pure functions always return the same output for the same input and have no side effects (no mutation of external state, no I/O). They are easier to test, reason about, and can be safely parallelized or cached.
 
 ## Bad Example
+
 ```python
 # Impure: modifies external state
 total_processed = 0
@@ -32,6 +31,7 @@ def get_discount(price: float) -> float:
 ```
 
 ## Good Example
+
 ```python
 from dataclasses import dataclass
 from datetime import date
@@ -73,10 +73,12 @@ def main() -> None:
 ```
 
 ## Notes
+
 - "Functional core, imperative shell" pattern: pure logic wrapped by impure I/O handlers
 - Use `frozen=True` in dataclasses to prevent mutation
 - Pass time, random seeds, and other non-deterministic values as parameters
 - Pure functions are trivially testable: just assert output equals expected
 
 ## References
+
 - [Functional Core, Imperative Shell](https://www.destroyallsoftware.com/screencasts/catalog/functional-core-imperative-shell)

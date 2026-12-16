@@ -1,16 +1,15 @@
----
-title: Separate Request and Response Models from ORM Models
-impact: HIGH
-impactDescription: No leaked password hashes, no mass assignment of is_admin
-tags: [api, pydantic, schemas, mass-assignment, response-model]
----
+______________________________________________________________________
+
+## title: Separate Request and Response Models from ORM Models impact: HIGH impactDescription: No leaked password hashes, no mass assignment of is_admin tags: [api, pydantic, schemas, mass-assignment, response-model]
 
 # Separate Request and Response Models from ORM Models [HIGH]
 
 ## Description
+
 One model for input, output, and storage couples the API to the tables. Returning an ORM object, or a schema that mirrors it, leaks fields such as `password_hash` or `is_admin`; accepting the same schema as input lets clients set fields they must never control (mass assignment: `{"is_admin": true}`). Define Pydantic models per direction: `XCreate` and `XUpdate` hold only client-writable fields and forbid unknown keys, and `XRead` lists exactly what clients may see.
 
 ## Bad Example
+
 ```python
 router = APIRouter(prefix="/users")
 
@@ -33,6 +32,7 @@ async def create_user(body: UserSchema, session: SessionDep) -> UserSchema:
 ```
 
 ## Good Example
+
 ```python
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
@@ -78,6 +78,7 @@ async def update_me(
 ```
 
 ## Notes
+
 - Pydantic ignores unknown keys by default, which already drops `is_admin`; `extra="forbid"` turns it into a 422 so client typos and probing are visible instead of silently ignored.
 - `model_dump(exclude_unset=True)` separates "not sent" from "sent as null" in PATCH handlers.
 - Name models by purpose (`UserCreate`, `UserUpdate`, `UserRead`) and add a separate `UserAdminRead` for privileged views instead of conditionally hiding fields.
@@ -86,6 +87,7 @@ async def update_me(
 - This complements `coding-standards/validation-pydantic`: validate at the boundary, and also shape what leaves it.
 
 ## References
+
 - [FastAPI - Response Model](https://fastapi.tiangolo.com/tutorial/response-model/)
 - [FastAPI - Extra Models](https://fastapi.tiangolo.com/tutorial/extra-models/)
 - [OWASP API3:2023 - Broken Object Property Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/)

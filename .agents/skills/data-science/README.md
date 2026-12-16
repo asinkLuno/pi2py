@@ -45,32 +45,40 @@ skills/data-science/
 ## Rules
 
 ### Vectorization (CRITICAL)
+
 - `vec-no-python-loops` - Vectorize instead of Python loops, iterrows, and row-wise apply
 - `vec-no-incremental-growth` - Build arrays and DataFrames once, not incrementally
 
 ### Indexing & Mutation (CRITICAL)
+
 - `mut-loc-not-chained` - Assign with .loc, never with chained indexing
 - `mut-no-inplace` - Avoid inplace=True
 
 ### Data Types (HIGH)
+
 - `dtype-explicit-io` - Specify dtypes when loading data
 - `dtype-categorical` - Use category dtype for low-cardinality strings
 - `dtype-numpy-explicit` - Choose NumPy dtypes explicitly
 
 ### Schema Validation (HIGH)
+
 - `schema-pandera` - Validate DataFrames at boundaries with pandera
 
 ### Reproducibility (HIGH)
+
 - `repro-default-rng` - Use an explicit Generator for randomness
 
 ### Transformation Style (MEDIUM)
+
 - `style-method-chaining` - Express transformations as method chains
 - `style-named-aggregation` - Use named aggregation in groupby
 
 ### Typing (MEDIUM)
+
 - `type-array-annotations` - Annotate arrays and frames with precise types
 
 ### Testing (MEDIUM)
+
 - `test-numeric-assertions` - Compare numeric results with tolerance-aware assertions
 
 ## Related

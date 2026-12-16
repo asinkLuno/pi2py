@@ -1,16 +1,15 @@
----
-title: Load Relationships Explicitly and Make Lazy Loads Raise
-impact: CRITICAL
-impactDescription: Two queries per page instead of N+1 or MissingGreenlet
-tags: [database, sqlalchemy, n-plus-one, selectinload, performance]
----
+______________________________________________________________________
+
+## title: Load Relationships Explicitly and Make Lazy Loads Raise impact: CRITICAL impactDescription: Two queries per page instead of N+1 or MissingGreenlet tags: [database, sqlalchemy, n-plus-one, selectinload, performance]
 
 # Load Relationships Explicitly and Make Lazy Loads Raise [CRITICAL]
 
 ## Description
+
 Reading a relationship that was not loaded triggers a lazy load. In sync code that silently issues one query per row: 50 invoices with their lines run 51 queries. In async code the implicit I/O fails with `MissingGreenlet`, often only on some code paths. Declare `lazy="raise"` on relationships so any implicit load fails loudly in tests, and load what each query needs with `selectinload` for collections and `joinedload` for many-to-one references.
 
 ## Bad Example
+
 ```python
 class Invoice(Base):
     __tablename__ = "invoices"
@@ -29,6 +28,7 @@ async def list_invoices(session: AsyncSession, owner_id: int) -> list[InvoiceRea
 ```
 
 ## Good Example
+
 ```python
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -56,6 +56,7 @@ async def list_invoices(session: AsyncSession, owner_id: int) -> list[InvoiceRea
 ```
 
 ## Notes
+
 - `selectinload` suits one-to-many and many-to-many: one extra query per batch of up to 500 parent rows, so a bounded page takes two queries in total. `joinedload` suits many-to-one and one-to-one; on a collection it multiplies rows and requires `.unique()` on the result.
 - Chain options for nested data: `selectinload(Invoice.lines).joinedload(InvoiceLine.product)`.
 - `cascade="all, delete-orphan"` makes `session.delete(invoice)` delete its lines too. Without it SQLAlchemy sets the children's `invoice_id` to NULL, which fails on a NOT NULL column and leaves orphans otherwise. A database-level `ondelete="CASCADE"` on the foreign key works as well, paired with `passive_deletes=True`.
@@ -65,5 +66,6 @@ async def list_invoices(session: AsyncSession, owner_id: int) -> list[InvoiceRea
 - To count queries in a test, listen to `before_cursor_execute` on `engine.sync_engine`; during development, `echo=True` prints every statement.
 
 ## References
+
 - [SQLAlchemy - Relationship Loading Techniques](https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html)
 - [SQLAlchemy - Preventing Implicit IO when Using AsyncSession](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#preventing-implicit-io-when-using-asyncsession)

@@ -1,13 +1,11 @@
----
-title: Recommended Tooling
-impact: HIGH
-impactDescription: Automated quality enforcement
-tags: [tooling, ruff, mypy, pytest, pyscn, uv]
----
+______________________________________________________________________
+
+## title: Recommended Tooling impact: HIGH impactDescription: Automated quality enforcement tags: [tooling, ruff, mypy, pytest, pyscn, uv]
 
 # Recommended Tooling [HIGH]
 
 ## Description
+
 To write high-quality Python code, we recommend adopting these tools. They automate quality checks, catch errors early, and maintain consistency across the codebase.
 
 ## Recommended Tools
@@ -69,9 +67,11 @@ pyscn check .           # Quality gate
 ```
 
 ## Notes
+
 - Integrate these into CI/CD to catch issues before merge
 - See the [tooling skill](../tooling/SKILL.md) for detailed configuration
 - Start with ruff and mypy, add others as needed
 
 ## References
+
 - [Python Tooling Skill](../tooling/SKILL.md)

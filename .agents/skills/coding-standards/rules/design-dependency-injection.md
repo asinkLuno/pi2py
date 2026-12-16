@@ -1,16 +1,15 @@
----
-title: Loose Coupling with Dependency Injection
-impact: HIGH
-impactDescription: Improved testability and flexibility
-tags: [design, dependency-injection, testing, decoupling]
----
+______________________________________________________________________
+
+## title: Loose Coupling with Dependency Injection impact: HIGH impactDescription: Improved testability and flexibility tags: [design, dependency-injection, testing, decoupling]
 
 # Loose Coupling with Dependency Injection [HIGH]
 
 ## Description
+
 Instead of creating dependencies inside a class, inject them from outside. This decouples components, makes testing easier with mocks, and allows swapping implementations without changing the dependent code.
 
 ## Bad Example
+
 ```python
 class OrderProcessor:
     def __init__(self) -> None:
@@ -26,6 +25,7 @@ class OrderProcessor:
 ```
 
 ## Good Example
+
 ```python
 from typing import Protocol
 
@@ -74,6 +74,7 @@ def test_order_processing() -> None:
 ```
 
 ## Notes
+
 - Use `Protocol` to define interfaces without forcing inheritance
 - Constructor injection is the most common and recommended approach
 - Consider using DI containers (e.g., `dependency-injector`) for complex applications
@@ -81,5 +82,6 @@ def test_order_processing() -> None:
 - Do not replace constructor injection with module-level singletons or lazy `get_*()` globals; see [design-no-global-singleton](design-no-global-singleton.md)
 
 ## References
+
 - [Dependency Injection Principles](https://en.wikipedia.org/wiki/Dependency_injection)
 - [design-no-global-singleton](design-no-global-singleton.md)

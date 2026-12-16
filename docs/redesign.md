@@ -48,8 +48,8 @@ class ModelRegistry:
 ```python
 agent = Agent(model="provider/model", instructions="...", skills=[...], mcp_servers=[...])
 
-reply = await agent.prompt("…")                  # Reply
-async for event in agent.stream("…"):            # EventStream，异步迭代 AgentEvent
+reply = await agent.prompt("…")  # Reply
+async for event in agent.stream("…"):  # EventStream，异步迭代 AgentEvent
     ...
 await agent.steer("换个角度")
 await agent.continue_run()
@@ -86,13 +86,20 @@ SQLite 表：`runs`、`attempts`、`blobs`、`artifacts`。
 class State(BaseModel):
     topic: str = ""
 
-h = Harness(state_type=State, output_type=Report, name="essay",
-            settings=HarnessSettings(model="provider/model"))
+
+h = Harness(
+    state_type=State,
+    output_type=Report,
+    name="essay",
+    settings=HarnessSettings(model="provider/model"),
+)
+
 
 @h.step
 def collect(ctx: NodeContext[State]) -> str:
     ctx.artifact("notes.txt", f"notes on {ctx.state.topic}", media_type="text/plain")
     return "raw notes"
+
 
 draft = h.ai("draft", "Write about {state.topic}, using: {inputs}")
 score = h.ai("score", "Rate the draft", output=Score)
