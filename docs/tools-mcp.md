@@ -2,12 +2,18 @@
 
 让模型调用你自己的工具（数据库查询、浏览器操作、内部 API……）走 [MCP](https://modelcontextprotocol.io/)：工具由你自己的 MCP server 提供，pi2py 只负责让 sidecar 里的 agent 连上它。
 
-```
-Python 业务进程                          sidecar（Node）
-┌──────────────────────┐                ┌─────────────────────────────┐
-│ DB 连接池 + 工具函数   │    MCP stdio    │ MCP client ─→ AgentTool[]    │
-│ FastMCP @mcp.tool()  │ ◄────────────► │        pi-agent-core Agent   │
-└──────────────────────┘                └─────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph PY["Python 业务进程"]
+        A["DB 连接池 + 工具函数<br/>FastMCP @mcp.tool()"]
+    end
+    subgraph SC["sidecar（Node）"]
+        B["MCP client"]
+        C["AgentTool[]"]
+        D["pi-agent-core Agent"]
+        B --> C --> D
+    end
+    A <-->|MCP stdio| B
 ```
 
 pi2py 本身不依赖任何 MCP 包：server 是你的进程，pi2py 的 sidecar 用官方 `@modelcontextprotocol/sdk` 作为 client。
@@ -53,7 +59,7 @@ agent.prompt("库里有多少用户？")  # 模型自己调 query，看到结果
 | `command` / `args` / `env` | stdio 模式：启动 server 的命令。`env` 传了就是**整体替换**继承的环境（PATH、HOME 都会没有），只在真需要时传 |
 | `url` | streamable HTTP 模式：`McpServer(url="https://...")`，与 `command` 二选一 |
 | `tool_prefix` | 给该 server 的工具名加前缀（`git_status`），消除跨 server 重名冲突；不传时同名后注册的会遮蔽先注册的，sidecar 会在 stderr 打告警 |
-| `tool_timeout` | 该 server 单次工具调用的秒数上限，不设则用 MCP SDK 默认的 60 秒；超时的调用被取消，作为报错结果回给模型 |
+| `tool_timeout` | 该 server 单次工具调用的秒数上限（必须 > 0），不设则用 MCP SDK 默认的 60 秒；超时的调用被取消，作为报错结果回给模型 |
 
 Harness 里同一个列表写在 `HarnessSettings.mcp_servers`（或 `pi2py.toml` 的 `[[mcp_servers]]`），`[nodes.<id>] mcp_servers` 可按节点替换，见 [Harness](harness.md)。
 

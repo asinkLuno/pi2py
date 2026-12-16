@@ -2,11 +2,11 @@
 
 从 Python 调用 [pi](https://github.com/earendil-works/pi) 的 agent 核心（[@earendil-works/pi-agent-core](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）。Python 侧只做门面，真正的 agent 循环跑在随 wheel 分发的 Node sidecar 进程里，两边用 JSONL 协议通信。
 
-`Agent` 对象就是一段对话：`agent.prompt()` 发一轮、返回 `Reply`，并记住对话供下一轮使用；`agent.stream()` 产出流式 `AgentEvent`，不传 `process` 的 agent 共用一个 sidecar。
+`Agent` 对象就是一段对话：`agent.prompt()` 发一轮、返回 `Reply`，并记住对话供下一轮使用；`agent.stream()` 产出流式 `AgentEvent`，不传 `process` 的同步 `Agent` 共用一个进程级 sidecar；`AsyncAgent` 在每个事件循环内共用一个 sidecar。
 
 ## 安装
 
-需要 Python ≥ 3.15 和 Node.js ≥ 22.19.0。首次调用时 pi2py 自动定位 Node，并把 sidecar 依赖安装到 `~/.cache/pi2py/`。
+需要 Python ≥ 3.15 和 Node.js ≥ 22.19.0。首次调用时 pi2py 自动定位 Node，并把 sidecar 依赖安装到平台用户缓存目录（Linux 通常为 `~/.cache/pi2py/`）。
 
 ```bash
 uv sync            # 在本仓库里：按 uv.lock 重建 .venv
@@ -33,7 +33,7 @@ agent.stream("讲个笑话").print()  # rich 渲染到终端
 
 | 需求 | 入口 | 文档 |
 | --- | --- | --- |
-| 多轮对话、流式事件、结构化输出、steer、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](docs/agent.md) |
+| 多轮对话、流式事件、结构化输出、steer / continue、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](docs/agent.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](docs/tools-mcp.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](docs/skills.md) |
 | 把多个 AI 节点与函数节点编成图，执行记录入库、可重跑、可可视化 | `pi2py.harness.Harness` | [Harness](docs/harness.md) |

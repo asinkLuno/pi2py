@@ -1,6 +1,6 @@
 # Agent 用法
 
-`Agent` 对象就是一段对话：`prompt()` 发一轮、拿到回复，并把对话记住，下一轮自动带上。`AsyncAgent` 是同构的 asyncio 版本——构造参数相同，方法变成协程。两者都把调用翻译成 sidecar 的 `agent.run` 命令（见 [Sidecar 机制](sidecar.md)）。
+`Agent` 对象就是一段对话：`prompt()` 发一轮、拿到回复，并把对话记住，下一轮自动带上。`AsyncAgent` 是同构的 asyncio 版本——构造参数相同，`prompt()` / `steer()` / `continue_run()` / `reset()` 变成协程，`stream()` 返回异步迭代器 `AsyncEventStream`。两者都把调用翻译成 sidecar 的 `agent.run` / `agent.steer` / `agent.continue` / `session.clear` 命令（见 [Sidecar 机制](sidecar.md)）。
 
 ```python
 from pi2py import Agent, AsyncAgent
@@ -15,7 +15,7 @@ async for event in async_agent.stream("你好"):
     print(event.delta, end="", flush=True)
 ```
 
-不传 `process` 的 agent 共用进程级的一个 sidecar，首次使用时启动、解释器退出时关闭，无需手动管理。
+不传 `process` 的同步 `Agent` 共用进程级的一个 sidecar，首次使用时启动、解释器退出时关闭；`AsyncAgent` 每个运行中的事件循环共用一个 sidecar，随事件循环关闭而结束。无需手动管理。
 
 ## 指定模型
 
@@ -39,9 +39,9 @@ agent.stream("你好").print()  # rich 渲染到终端：思考置灰、正文�
 ```
 
 - `Reply`：`content`（最后的 assistant 文本）、`usage`（本轮的输入 / 输出 / 缓存 / 推理 token 与费用，`usage.as_dict()`）、`messages`（到本轮为止的完整对话，不含 system）、`new_messages`（本轮新增）、`elapsed_ms`、`events`（仅 stream）、`structured_output`。
-- `EventStream` 是 `AgentEvent` 的迭代器；迭代结束后 `.output` 就是 `Reply`，`.drain()` 丢弃剩余事件直接拿结果，`.print()` 边渲染边拿结果。即使提前退出循环，sidecar 那边的这一轮仍会跑完，`agent.messages` 照常更新。
+- `EventStream` 是 `AgentEvent` 的迭代器；迭代结束后 `.output` 就是 `Reply`，`.drain()` 丢弃剩余事件直接拿结果，`.print()` 边渲染边拿结果（`AsyncAgent` 的 `AsyncEventStream` 对应方法为协程）。即使提前退出循环，sidecar 那边的这一轮仍会跑完，`agent.messages` 照常更新。
 - `AgentEvent`：`type`（pi-agent-core 的事件名，如 `message_update`、`message_end`、工具调用）和 `raw`（原始事件），便捷属性 `.delta`（正文增量）、`.thinking_delta`（思考增量）、`.message`（`message_end` 时的完整消息）、`.content`。
-- sidecar 拒绝运行、模型 / provider 报错或超时，抛 `AgentError`（`status_code` 带上 provider 的 HTTP 状态码，若有）。
+- sidecar 拒绝运行、模型 / provider 报错，或 `run_timeout` 到期被 sidecar 看门狗中止，抛 `AgentError`（`status_code` 带上 provider 的 HTTP 状态码，若有）。
 
 ## 对话状态
 
@@ -92,7 +92,7 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `skills` / `include_default_skills` | [Skills](skills.md) |
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
-| `process` | 指定一个已启动的 `PiProcess` / `AsyncPiProcess`；不传则用共享的那个 |
+| `process` | 指定一个已启动的 `PiProcess` / `AsyncPiProcess`；不传则用共享的那个（同步 `Agent` 进程级、`AsyncAgent` 每事件循环一个） |
 
 `prompt(input, skill=...)` 把某个 SKILL.md 的正文强制注入这一轮，之后的对话不受影响（见 [Skills](skills.md)）。
 
@@ -101,7 +101,7 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | 环境变量 | 作用 |
 | --- | --- |
 | `PI2PY_NODE` | 钉死 Node.js 可执行文件路径；设了就不再搜索 |
-| `PI2PY_SIDECAR_DIR` | 覆盖 sidecar 安装目录（默认 `~/.cache/pi2py/sidecar-<hash>/`） |
+| `PI2PY_SIDECAR_DIR` | 覆盖 sidecar 安装目录（默认在平台用户缓存目录下，Linux 通常为 `~/.cache/pi2py/sidecar-<hash>/`） |
 
 ## 异常
 
@@ -109,8 +109,8 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | --- | --- |
 | `ModelResolutionError` | 找不到提供该模型的 provider，或裸模型名有歧义 |
 | `StructuredOutputError` | 结构化输出重试后仍不符合 schema |
-| `AgentError` | sidecar 拒绝了运行，模型 / provider 报错，或超时中止 |
+| `AgentError` | sidecar 拒绝了运行，模型 / provider 报错，或 `run_timeout` 到期被 sidecar 看门狗中止 |
 | `NodeNotFoundError` | 找不到 Node.js ≥ 22.19.0 |
 | `SidecarInstallError` | sidecar 依赖安装失败或超时 |
-| `SidecarTimeout` | 请求超时未收到响应 |
+| `SidecarTimeout` | 传输层在等待预算内未收到响应 |
 | `PiProcessError` | sidecar 未启动、崩溃、启动超时或协议不匹配 |

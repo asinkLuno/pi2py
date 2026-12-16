@@ -78,7 +78,7 @@ def score(ctx: NodeContext[State]) -> int:
 db_path = "runs.db"          # 运行记录
 blob_dir = "runs-blobs"      # 超过 blob_threshold（默认 1 MiB）的产物落盘目录
 model = "dianxian-note/dots3-note-prev"   # AI 节点的默认模型
-skills = ["/path/to/skills"]             # AI 节点可用的 skills；不写则用 pi 的标准位置
+# 全局 skills 字段当前尚未接入节点；请在 [nodes.<id>] 下配置
 
 [providers.dianxian-note]   # 键即 provider id；api 默认 openai-completions
 base_url = "https://..."
@@ -87,9 +87,12 @@ api_key = "${DIANXIAN_API_KEY}"
 [nodes.polish]              # 按节点 id 覆盖
 model = "dianxian-note/dots3-note-prev"
 thinking_level = "low"
+skills = ["/path/to/skills"]  # 该节点可用的 skills；不写则没有
 ```
 
 `[nodes.<id>]` 可覆盖 `model`、`provider`、`instructions`、`skills`、`thinking_level`、`run_timeout`、`session`、`mcp_servers`。也可以直接传值：`HarnessSettings(model=…, providers={"dianxian-note": {"apiKey": "…"}})`。
+
+`skills` 目前只认节点级配置；未配置的 AI 节点没有 skills。`session = true` 在同一个 run 内为同一节点复用 `Agent`（多次调用共享对话），重跑产生的新 run 有新的 `run_id`，会新建会话。
 
 ### MCP 工具（含浏览器）
 
