@@ -80,6 +80,22 @@ thinking_level = "low"
 
 也可以直接传字典：`HarnessSettings(model=…, providers={"dianxian-note": {"apiKey": "…"}})`。
 
+
+### MCP 工具（含浏览器）
+
+AI 节点可用的 MCP server 写在全局 `mcp_servers`；`[nodes.<id>]` 里的 `mcp_servers` 按节点整体替换它，写 `mcp_servers = []` 则该节点不接任何 server。字段含义见 [工具调用：MCP 路线](tools-mcp.md)。
+
+```toml
+[[mcp_servers]]              # 所有 AI 节点可用
+url = "https://mcp.example/mcp"
+
+[[nodes.browse.mcp_servers]] # 只给 browse 节点，替换上面的
+command = "npx"
+args = ["-y", "chrome-devtools-mcp@latest", "--user-data-dir", "/abs/path/browser-profile"]  # 绝对路径
+tool_prefix = "browser"
+```
+
+浏览器推荐放在应用层这样接入，pi2py 自身不绑定浏览器实现。`--user-data-dir` 指向固定目录即可保留登录状态：先用同一个目录手动打开一次浏览器完成登录，例如 `google-chrome --user-data-dir=/abs/path/browser-profile`，之后 agent 就带着这份登录状态工作。要 Firefox 就换成 `@playwright/mcp` 的 `--browser firefox --user-data-dir …`。
 ## 重跑
 
 ```python
