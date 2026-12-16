@@ -10,6 +10,7 @@ variables, ``.env`` and ``pi2py.toml`` in the working directory::
     [nodes.score]
     model = "gpt-5"
     thinking_level = "high"
+mcp_servers = []             # 该节点不接 MCP server；不写则沿用下面的全局列表
 
     [providers.dianxian-note]
     api = "openai-completions"
