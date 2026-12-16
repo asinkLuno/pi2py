@@ -23,10 +23,11 @@ theme:
 
 nav:
   - 首页: index.md
-  - Sidecar 机制: sidecar.md
-  - 工具调用（MCP）: tools-mcp.md
+  - Agent 用法: agent.md
+  - 工具（MCP）: tools-mcp.md
   - Skills: skills.md
   - Harness（图 + 数据库）: harness.md
+  - Sidecar 机制: sidecar.md
 
 markdown_extensions:
   - admonition

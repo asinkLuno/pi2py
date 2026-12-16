@@ -16,9 +16,9 @@ uv run pytest -q        # 测试
 其他：
 
 ```bash
-uv run mkdocs serve     # 本地文档（mkdocs.yml）
+uv run --group docs mkdocs serve   # 本地文档（mkdocs.yml）
 uv run ty check         # 类型检查
 uv run ruff check .     # lint（配置见 pyproject.toml [tool.ruff]）
 ```
 
-文档站：[docs/index.md](docs/index.md) 起步，Sidecar 机制 / MCP 工具 / 流程编排 / 框架 API 速查见 `docs/`。
+文档站：[docs/index.md](docs/index.md) 起步；Agent 用法、MCP 工具、Skills、Harness、Sidecar 机制各一页，见 `docs/`。
