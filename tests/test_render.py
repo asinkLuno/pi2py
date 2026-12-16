@@ -1,11 +1,11 @@
-"""RunPrinter + RunEvent tests — pure, no sidecar, no network."""
+"""RunPrinter + AgentEvent tests — pure, no sidecar, no network."""
 
 import io
 
 from rich.console import Console
 lazy import pytest
 
-from pi2py.agent import RunEvent, RunPrinter
+from pi2py.agent import AgentEvent, RunPrinter
 
 
 def make_console() -> tuple[Console, io.StringIO]:
@@ -16,13 +16,13 @@ def make_console() -> tuple[Console, io.StringIO]:
     return Console(file=buf, width=80, force_terminal=False), buf
 
 
-def run_event(raw: dict) -> RunEvent:
-    return RunEvent(type=str(raw.get("type", "")), raw=raw)
+def run_event(raw: dict) -> AgentEvent:
+    return AgentEvent(type=str(raw.get("type", "")), raw=raw)
 
 
 def assistant_stream(
     thinking: str = "let me think", text: str = "# Title\n\nhello world"
-) -> list[RunEvent]:
+) -> list[AgentEvent]:
     """A realistic event sequence for one assistant message."""
     return [
         run_event({"type": "agent_start"}),
@@ -56,7 +56,7 @@ def assistant_stream(
     ]
 
 
-def feed(printer: RunPrinter, events: list[RunEvent]) -> None:
+def feed(printer: RunPrinter, events: list[AgentEvent]) -> None:
     for event in events:
         printer.handle(event)
 

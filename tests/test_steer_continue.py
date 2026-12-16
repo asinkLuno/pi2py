@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pi2py import Agent, RunOutput, Session
+from pi2py import Agent, Reply
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -58,30 +58,25 @@ class _RecordingProcess:
         self.closed = True
 
 
-# --- the type system makes steer-without-session unwritable: steer lives on Session ---
-
-
 # --- command payloads ---------------------------------------------------------
 
 
-def test_steer_sends_agent_steer_command() -> None:
+def test_steer_and_continue_target_the_agent() -> None:
     proc = _RecordingProcess()
-    with Agent(model="m", provider={"id": "p"}, process=proc) as agent:
-        session = agent.session("s1")
-        session.steer("focus on performance")
-        session.steer("queue this", follow_up=True)
+    agent = Agent(model="m", provider={"id": "p"}, process=proc)
+    agent.steer("focus on performance")
+    agent.steer("queue this", follow_up=True)
+    out = agent.continue_run()
+    session_id = proc.calls[0][1]["sessionId"]
     assert proc.calls == [
-        ("agent.steer", {"sessionId": "s1", "text": "focus on performance", "followUp": False}),
-        ("agent.steer", {"sessionId": "s1", "text": "queue this", "followUp": True}),
+        (
+            "agent.steer",
+            {"sessionId": session_id, "text": "focus on performance", "followUp": False},
+        ),
+        ("agent.steer", {"sessionId": session_id, "text": "queue this", "followUp": True}),
+        ("agent.continue", {"sessionId": session_id}),
     ]
-
-
-def test_continue_sends_agent_continue_command() -> None:
-    proc = _RecordingProcess()
-    with Agent(model="m", provider={"id": "p"}, process=proc) as agent:
-        out = agent.session("s1").continue_()
-    assert proc.calls == [("agent.continue", {"sessionId": "s1"})]
-    assert isinstance(out, RunOutput)
+    assert isinstance(out, Reply)
     assert out.content == "done"
 
 
@@ -152,11 +147,11 @@ def _fake_provider(port: int) -> dict[str, Any]:
     }
 
 
-def _run_in_thread(session: Session, prompt: str) -> tuple[threading.Thread, list[RunOutput]]:
-    out: list[RunOutput] = []
+def _run_in_thread(agent: Agent, prompt: str) -> tuple[threading.Thread, list[Reply]]:
+    out: list[Reply] = []
 
     def work() -> None:
-        out.append(session.run(prompt))
+        out.append(agent.prompt(prompt))
 
     thread = threading.Thread(target=work)
     thread.start()
@@ -164,7 +159,7 @@ def _run_in_thread(session: Session, prompt: str) -> tuple[threading.Thread, lis
 
 
 @needs_node
-def test_steer_injects_into_running_session() -> None:
+def test_steer_injects_into_a_running_turn() -> None:
     def turn(body: dict, count: int) -> list[dict]:
         if count == 1:
             return [
@@ -196,34 +191,29 @@ def test_steer_injects_into_running_session() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with Agent(
-            model="fake-model",
-            provider=_fake_provider(server.server_address[1]),
-        ) as agent:
-            session = agent.session("steer-1")
-            thread, out = _run_in_thread(session, "do the task")
-            # Wait until the model call is in flight, then steer mid-run.
-            deadline = time.monotonic() + 10
-            while not fake.requests and time.monotonic() < deadline:
-                time.sleep(0.01)
-            session.steer("focus on performance")
-            fake.release.set()
-            thread.join(timeout=30)
-            assert out
-            assert out[0].content == "second"
-            second = fake.requests[1]
-            assert any(
-                m.get("role") == "user" and "focus on performance" in str(m.get("content", ""))
-                for m in second["messages"]
-            )
+        agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
+        thread, out = _run_in_thread(agent, "do the task")
+        # Wait until the model call is in flight, then steer mid-run.
+        deadline = time.monotonic() + 10
+        while not fake.requests and time.monotonic() < deadline:
+            time.sleep(0.01)
+        agent.steer("focus on performance")
+        fake.release.set()
+        thread.join(timeout=30)
+        assert out
+        assert out[0].content == "second"
+        second = fake.requests[1]
+        assert any(
+            m.get("role") == "user" and "focus on performance" in str(m.get("content", ""))
+            for m in second["messages"]
+        )
     finally:
         server.shutdown()
 
 
 @needs_node
-@needs_node
 def test_continue_delivers_queued_follow_up() -> None:
-    """``continue_()`` drains a queued follow-up into a new model turn."""
+    """``continue_run()`` drains a queued follow-up into a new model turn."""
 
     def turn(body: dict, count: int) -> list[dict]:
         if count == 1:
@@ -256,23 +246,56 @@ def test_continue_delivers_queued_follow_up() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with Agent(
-            model="fake-model",
-            provider=_fake_provider(server.server_address[1]),
-        ) as agent:
-            session = agent.session("cont-1")
-            first = session.run("start the task")
-            assert first.content == "first"
-            # No run in flight: the follow-up waits in the queue.
-            session.steer("and then refine it", follow_up=True)
-            resumed = session.continue_()
-            assert len(fake.requests) == 2
-            assert resumed.content == "second turn"
-            second = fake.requests[1]
-            assert any(
-                m.get("role") == "user" and "refine it" in str(m.get("content", ""))
-                for m in second["messages"]
-            )
-            assert resumed.messages == first.messages + resumed.new_messages
+        agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
+        first = agent.prompt("start the task")
+        assert first.content == "first"
+        # No turn in flight: the follow-up waits in the queue.
+        agent.steer("and then refine it", follow_up=True)
+        resumed = agent.continue_run()
+        assert len(fake.requests) == 2
+        assert resumed.content == "second turn"
+        second = fake.requests[1]
+        assert any(
+            m.get("role") == "user" and "refine it" in str(m.get("content", ""))
+            for m in second["messages"]
+        )
+        assert resumed.messages == first.messages + resumed.new_messages
     finally:
         server.shutdown()
+
+
+@needs_node
+def test_second_prompt_replays_the_conversation() -> None:
+    """The agent owns the transcript: turn two sends turn one back to the model."""
+
+    def turn(body: dict, count: int) -> list[dict]:
+        text = "first" if count == 1 else "second"
+        return [
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": text},
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+
+    fake = _ScriptedOpenAI(turn)
+    fake.release.set()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        agent = Agent(model="fake-model", provider=_fake_provider(server.server_address[1]))
+        first = agent.prompt("one")
+        second = agent.prompt("two")
+    finally:
+        server.shutdown()
+    assert agent.messages == second.messages
+    assert [m["role"] for m in fake.requests[1]["messages"]] == ["user", "assistant", "user"]
+    assert [m["content"][0]["text"] for m in second.messages] == ["one", "first", "two", "second"]
+    assert len(second.new_messages) == 2
+    assert first.usage is not None
+    assert second.usage is not None

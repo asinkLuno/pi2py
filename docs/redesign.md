@@ -1,15 +1,15 @@
 # pi2py 重设计：从 sidecar 到 harness
 
-> 状态：已实施。与实现的两处差异：L3 的 `run(stream=True)` 没有保留为 deprecated 别名，而是直接移除（`run()` 返回 `RunOutput`，流式只走 `stream()`）；`RunOutput` 不带 `events`，事件留在 `RunStream.collected`。
+> 状态：已实施。L3 后来又改了一版（见第 2 节）：不再仿 agno，`Agent` 对象本身就是一段对话——`prompt()` 返回 `Reply`，`Session` 与 `persist_session` 已删除，默认共用一个 sidecar 进程。
 
 ## 0. 目标与分层
 
 - 一张 pydantic-graph 图里混排 AI 节点和普通函数节点；每次节点执行、状态快照、产物都入库；可以从任意节点重跑并保留完整血缘。
-- 桥接层保持 agno 式外壳（构造 → `run` → 读 `.content`），但修掉对 harness 不利的几处：没有结构化输出、provider 配置太重、用量是未知键字典、会话靠开关。
+- 桥接层给 harness 一个够用的 agent：结构化输出、轻量的 provider 配置、带类型的用量、对话由 agent 对象自己持有。
 
 ```
 L4  harness   图编排 · 记录 · 重跑 · 血缘            pi2py.harness
-L3  agent     Agent / Session / RunOutput / Usage      pi2py.agent (agno 式外壳)
+L3  agent     Agent / Reply / AgentEvent / Usage     pi2py.agent
 L2  model     Provider / ModelRef / ModelRegistry       pi2py.model   (新)
 L1  transport PiProcess / AsyncPiProcess / 进程复用     pi2py.transport
 L0  sidecar   Node 子进程，JSON 行协议                 src/pi2py/node/sidecar.mjs
@@ -47,27 +47,38 @@ class ModelRegistry:
 ## 2. L3 Agent 门面（改 `pi2py.agent`）
 
 ```python
-agent = Agent(model="dots3-note-prev", instructions="...", skills=[...], mcp_servers=[...],
-              thinking_level="medium", registry=ModelRegistry.default(), process=shared_process)
+agent = Agent(
+    model="dots3-note-prev",
+    instructions="...",
+    skills=[...],
+    mcp_servers=[...],
+    thinking_level="medium",
+    registry=ModelRegistry.default(),
+)
 
-out = agent.run("…", output_schema=Summary)        # -> RunOutput，永不返回迭代器
-out.content; out.structured_output                 # Summary 实例
-out.usage                                          # Usage(input_tokens=…, output_tokens=…, cache_read_tokens=…, cost=…)
-out.messages; out.elapsed_ms
+out = agent.prompt("…", output_schema=Summary)  # -> Reply；对话记在 agent 里，下一轮自动带上
+out.content
+out.structured_output  # Summary 实例
+out.usage  # Usage(input_tokens=…, output_tokens=…, cache_read_tokens=…, cost=…)
+out.messages
+out.new_messages
+out.elapsed_ms  # 到本轮为止的对话 / 本轮新增
 
-for ev in agent.stream("…"):                       # -> Iterator[RunEvent]
-    ev.delta; ev.thinking_delta; ev.tool_calls
+for ev in agent.stream("…"):  # -> EventStream（迭代 AgentEvent），排空后 .output 即 Reply
+    ev.delta
+    ev.thinking_delta
+    ev.tool_calls
 
-with agent.session("s1") as s:                     # 常驻会话：持有 Session 才常驻
-    s.run("第一问"); s.steer("换个角度"); s.continue_(); s.messages; s.clear()
+agent.steer("换个角度")
+agent.continue_run()
+agent.reset()
 ```
 
-- `run(input)` 只返回 `RunOutput`；流式单独走 `stream()`，不保留 `run(stream=True)`。
-- 删除 `persist_session`：会话是否常驻由是否通过 `Session` 调用决定。`session_id` 不再是构造参数。
-- `run_skill(skill, input)` 保留，但只是 `run(input, skills=[skill])` 的便捷写法。
-- 新增 `RunError`（带 `status_code`、`provider_message`），sidecar 返回的 provider 错误在 Python 侧分类，不再一律 `SidecarCommandError`。
-- `RunOutput` 带 `events: list[RunEvent]`，harness 需要回放流时不必自己再迭代一遍。
-- 结构化输出的实现：请求时把 `output_schema` 的 JSON Schema 附到 system prompt，Python 侧抽取 JSON（裸文本或 \`\`\`json 围栏）、pydantic 校验，失败则把校验错误回灌重试，最多 `structured_retries`（默认 2）次；仍失败抛 `StructuredOutputError`。sidecar 协议暂不改动。
+- `Agent` 对象就是一段对话，不是无状态的调用器：`agent.messages` 保存对话，每次请求原样发给 sidecar（`sessionId` 固定为 agent 的 id），回复再原样带回来。没有 `Session`、没有 `persist_session` 开关；要新话题就 `reset()` 或新建 agent。
+- `prompt(input)` 只返回 `Reply`；流式单独走 `stream()`。类型名：`RunOutput` → `Reply`，`RunEvent` → `AgentEvent`，`RunStream` → `EventStream`，`RunError` → `AgentError`（带 `status_code`、`provider_message`）。`print_response()` 并入 `EventStream.print()`。
+- `prompt(input, skill=...)` 取代 `run_skill`：把某个 SKILL.md 的正文强制注入这一轮。
+- 不传 `process` 的 agent 共用进程级的一个 sidecar（`shared_process()` / `shared_async_process()`，首次使用时启动，解释器退出时关闭）；`Agent` 不再是上下文管理器，也没有 `close()`。
+- 结构化输出的实现：请求时把 `output_schema` 的 JSON Schema 附到 system prompt，Python 侧抽取 JSON（裸文本或 \`\`\`json 围栏）、pydantic 校验，失败则把校验错误作为下一轮发回重试，最多 `structured_retries`（默认 2）次；仍失败抛 `StructuredOutputError`。重试轮都在对话里。sidecar 协议只去掉 `persistSession`、固定使用 `sessionId`。
 
 ## 3. L0/L1 sidecar 与传输（小改）
 
@@ -120,18 +131,24 @@ result = h.run(State(topic="graph db"))        # result.output: Report；result.
 ```
 
 - 节点两种写法：`@h.step` 装饰 `fn(ctx)`（保留），或继承 `Step[State, Out]` / `AIStep`（pydantic-graph 原生 `BaseNode`，类型更准，推荐用于复杂节点）。两者都会被记录。
-- `NodeContext`：`state`、`inputs`、`deps`、`run_id`、`attempt_id`、`artifact(name, content, media_type)`、`ask(text, **model_overrides) -> RunOutput`（直接调模型，用于函数节点内部）。
+- `NodeContext`：`state`、`inputs`、`deps`、`run_id`、`attempt_id`、`artifact(name, content, media_type)`、`ask(text, **model_overrides) -> Reply`（直接调模型，用于函数节点内部）。
 - 配置解析顺序统一为：调用处参数 > `settings.nodes[node_id]` > settings 全局默认。`Provider` 在 L2 已校验，harness 不再处理。
-- 默认每个 AI 节点是无状态的单轮调用（可复现）；需要多轮共享上下文时在 `h.ai(..., session=True)`，同一 run 内共享一个 `Session`，session id 由 `run_id` 派生。
+- 默认每个 AI 节点是无状态的单轮调用（可复现）；需要多轮共享上下文时在 `h.ai(..., session=True)`：同一 run 血缘（同一 `run_id`）内该节点复用一个 `Agent`，节点之间通过它记得彼此的轮次。
 - 并发节点共享 harness 的一个 sidecar 进程；`h.close()` 关闭。
 
 ### 重跑
 
 ```python
-h.rerun(run_id)                               # 从失败的节点重试（同一 run，新 attempt）
-h.rerun(run_id, from_node="draft")            # 新 run：parent_run_id=原 run，"draft" 之前的 attempt 复制引用
-h.rerun(run_id, from_node="draft", patch_state={"topic": "…"}, patch_inputs="…", set_model={"draft": "gpt-5"})
-h.lineage(run_id)                             # 每个节点这次的结果来自哪次尝试
+h.rerun(run_id)  # 从失败的节点重试（同一 run，新 attempt）
+h.rerun(run_id, from_node="draft")  # 新 run：parent_run_id=原 run，"draft" 之前的 attempt 复制引用
+h.rerun(
+    run_id,
+    from_node="draft",
+    patch_state={"topic": "…"},
+    patch_inputs="…",
+    set_model={"draft": "gpt-5"},
+)
+h.lineage(run_id)  # 每个节点这次的结果来自哪次尝试
 ```
 
 - 用 pydantic-graph 的 `graph.run(start_node=...)` 从指定节点进入，初始 state 取自该节点原 attempt 的 `state_before`，inputs 取原 `inputs`（可 patch）。
@@ -165,7 +182,7 @@ api_key = "${DIANXIAN_API_KEY}"
 ## 7. 实施顺序
 
 1. L2 `pi2py.model`：`Provider` / `ModelRef` / `ModelRegistry`，`${VAR}` 展开，`models.json` 读取。单测覆盖解析与报错。
-1. L3 门面改造：`run` / `stream` 分离、`Session`、`Usage`、`output_schema`、`RunError`；同步与异步两套保持共用 `_AgentCore`。
+1. L3 门面改造：`prompt` / `stream` 分离、对话归 agent 所有、`Usage`、`output_schema`、`AgentError`；同步与异步两套保持共用 `_AgentCore`。
 1. sidecar `agent.abort` + `metadata` 回显。
 1. 存储重写：attempts / blobs / artifacts 三张表与复制语义。
 1. 图编排重写：`Step` / `AIStep` 基类、`NodeContext` 收口、重跑与血缘。

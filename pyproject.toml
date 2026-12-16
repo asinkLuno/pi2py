@@ -20,7 +20,10 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "crapper",
+    "dryer",
     "mdformat>=1.0.0",
+    "mutator",
     "pytest>=9.1.1",
     "radon>=6.0.1",
     "ruff>=0.17.1",
@@ -38,6 +41,11 @@ default = true
 
 [tool.uv.build-backend]
 source-exclude = ["node/node_modules"]
+
+[tool.uv.sources]
+crapper = { git = "https://github.com/unclebob/crapper" }
+dryer = { git = "https://github.com/unclebob/dryer" }
+mutator = { git = "https://github.com/unclebob/mutator" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

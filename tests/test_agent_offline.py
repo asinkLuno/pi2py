@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from pi2py import McpServer, RunError, SidecarCommandError
-from pi2py.agent import Agent, RunOutput, Session, Usage
+from pi2py import AgentError, McpServer, SidecarCommandError
+from pi2py.agent import Agent, Reply, Usage
 from pi2py.model import ModelRegistry, ModelResolutionError, Provider
 from pi2py.structured import StructuredOutputError
 
@@ -42,11 +42,14 @@ class StubProcess:
         self.closed = False
 
     def request(self, command, payload=None, *, timeout=None, on_event=None):
-        self.requests.append((command, dict(payload or {})))
+        payload = dict(payload or {})
+        self.requests.append((command, payload))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
         new = [{"role": "assistant", "content": [{"type": "text", "text": reply}], "usage": USAGE}]
+        if command == "agent.run":
+            new = [{"role": "user", "content": [{"type": "text", "text": payload["input"]}]}, *new]
         if on_event is not None:
             on_event(
                 {
@@ -57,7 +60,11 @@ class StubProcess:
                     },
                 }
             )
-        return {"content": reply, "messages": new, "newMessages": new}
+        return {
+            "content": reply,
+            "messages": list(payload.get("messages", [])) + new,
+            "newMessages": new,
+        }
 
     def close(self) -> None:
         self.closed = True
@@ -73,34 +80,31 @@ def _agent(process: StubProcess, **kw: Any) -> Agent:
 
 def test_agent_with_inline_provider_builds_sidecar_payload() -> None:
     proc = StubProcess(["hi"])
-    _agent(proc).run("hello")
+    _agent(proc).prompt("hello")
     command, payload = proc.requests[0]
     assert command == "agent.run"
     assert payload["model"] == "m-small"
     assert payload["provider"]["apiKey"] == "k"
-    assert "sessionId" not in payload
-    assert "persistSession" not in payload
+    assert payload["messages"] == []  # a fresh agent replays nothing
 
 
 def test_agent_resolves_bare_model_through_registry() -> None:
     proc = StubProcess(["hi"])
-    Agent(model="m-big", registry=ModelRegistry({"acme": PROVIDER}), process=proc).run("x")
+    Agent(model="m-big", registry=ModelRegistry({"acme": PROVIDER}), process=proc).prompt("x")
     assert proc.requests[0][1]["provider"]["id"] == "acme"
 
 
-def test_agent_rejects_unknown_model_and_persist_session() -> None:
+def test_agent_rejects_unknown_model() -> None:
     with pytest.raises(ModelResolutionError, match="m-small"):
         Agent(model="nope", provider=PROVIDER)
-    with pytest.raises(TypeError):
-        Agent(model="m-small", provider=PROVIDER, persist_session=True)  # ty: ignore[unknown-argument]
 
 
-# --- run / usage ------------------------------------------------------------
+# --- prompt / usage ------------------------------------------------------------
 
 
-def test_run_returns_typed_usage_and_output() -> None:
-    out = _agent(StubProcess(["hi"])).run("hello")
-    assert isinstance(out, RunOutput)
+def test_prompt_returns_typed_usage_and_output() -> None:
+    out = _agent(StubProcess(["hi"])).prompt("hello")
+    assert isinstance(out, Reply)
     assert out.content == "hi"
     assert out.usage == Usage(
         input_tokens=10,
@@ -111,21 +115,29 @@ def test_run_returns_typed_usage_and_output() -> None:
         cost=0.003,
     )
     assert out.structured_output is None
-    assert len(out.new_messages) == 1
+    assert len(out.new_messages) == 2  # the user turn and the assistant reply
 
 
-def test_run_failure_is_a_run_error_with_status_code() -> None:
+def test_prompt_failure_is_an_agent_error_with_status_code() -> None:
     proc = StubProcess([SidecarCommandError("provider returned status 429: slow down")])
     with pytest.raises(SidecarCommandError, match="429") as info:
-        _agent(proc).run("x")
-    assert isinstance(info.value, RunError)
+        _agent(proc).prompt("x")
+    assert isinstance(info.value, AgentError)
     assert info.value.status_code == 429
 
 
-def test_run_stream_true_is_deprecated_but_streams() -> None:
-    proc = StubProcess(["hi"])
-    with pytest.raises(TypeError, match="stream"):
-        _agent(proc).run("x", stream=True)  # ty: ignore[unknown-argument]
+def test_prompt_sends_the_conversation_and_keeps_the_reply() -> None:
+    proc = StubProcess(["a", "b"])
+    agent = _agent(proc)
+    first = agent.prompt("one")
+    second = agent.prompt("two")
+    ids = {p["sessionId"] for _, p in proc.requests}
+    assert len(ids) == 1  # one agent, one sidecar identity
+    assert proc.requests[0][1]["messages"] == []
+    assert proc.requests[1][1]["messages"] == first.messages
+    assert agent.messages == second.messages
+    assert [m["content"][0]["text"] for m in second.messages] == ["one", "a", "two", "b"]
+    assert len(second.new_messages) == 2  # usage stays per turn
 
 
 def test_stream_yields_events_then_exposes_output() -> None:
@@ -145,10 +157,11 @@ def test_stream_yields_events_then_exposes_output() -> None:
 
 def test_structured_output_retries_with_the_validation_error() -> None:
     proc = StubProcess(['{"total": "high"}', '```json\n{"total": 9}\n```'])
-    out = _agent(proc).run("rate it", output_schema=Score)
+    out = _agent(proc).prompt("rate it", output_schema=Score)
     assert out.structured_output == Score(total=9)
     assert len(proc.requests) == 2
     assert "total" in proc.requests[1][1]["input"]  # the error was fed back
+    assert proc.requests[1][1]["messages"] == out.messages[:2]  # after its failed reply
     assert proc.requests[0][1]["instructions"].endswith(
         "no code fences.\n" + json.dumps(Score.model_json_schema())
     )
@@ -157,39 +170,32 @@ def test_structured_output_retries_with_the_validation_error() -> None:
 def test_structured_output_gives_up_after_retries() -> None:
     proc = StubProcess(["nope", "still nope", "nope again"])
     with pytest.raises(StructuredOutputError):
-        _agent(proc).run("rate it", output_schema=Score)
+        _agent(proc).prompt("rate it", output_schema=Score)
     assert len(proc.requests) == 3
 
 
-# --- sessions ---------------------------------------------------------------
+# --- steer / continue / reset -------------------------------------------------
 
 
-def test_session_is_resident_and_cleared_on_exit() -> None:
-    proc = StubProcess(["a", "b", "x", {"dropped": True}, "again"])
+def test_steer_continue_and_reset_target_this_agent() -> None:
+    proc = StubProcess(["a", "steered", "steered", "b", {"dropped": True}])
     agent = _agent(proc)
-    with agent.session("s1") as s:
-        assert isinstance(s, Session)
-        s.run("first")
-        list(s.stream("second"))
-        s.steer("gentler")
-    payloads = [p for _, p in proc.requests]
-    assert all(p["sessionId"] == "s1" for p in payloads[:3])
-    assert payloads[0]["persistSession"] is True
-    assert payloads[1]["stream"] is True
-    assert proc.requests[2][0] == "agent.steer"
-    assert proc.requests[3][0] == "session.clear"
-    # a plain run after the session is detached again
-    agent.run("again")
-    assert "sessionId" not in proc.requests[4][1]
-
-
-def test_session_continue_and_clear_return_values() -> None:
-    proc = StubProcess(["b", {"dropped": False}])
-    agent = _agent(proc)
-    s = agent.session("s1")
-    assert s.continue_().content == "b"
-    assert s.clear() is False
-    assert proc.requests[0][0] == "agent.continue"
+    agent.prompt("first")
+    agent.steer("gentler")
+    agent.steer("later", follow_up=True)
+    assert agent.continue_run().content == "b"
+    agent.reset()
+    session_id = proc.requests[0][1]["sessionId"]
+    assert [(c, p["sessionId"]) for c, p in proc.requests] == [
+        ("agent.run", session_id),
+        ("agent.steer", session_id),
+        ("agent.steer", session_id),
+        ("agent.continue", session_id),
+        ("session.clear", session_id),
+    ]
+    assert proc.requests[2][1]["followUp"] is True
+    assert proc.requests[3][1] == {"sessionId": session_id}
+    assert agent.messages == []
 
 
 # --- misc -------------------------------------------------------------------
@@ -210,7 +216,7 @@ def test_usage_sums_across_tool_turns_and_ignores_junk() -> None:
 
 def test_mcp_and_thinking_level_go_into_payload() -> None:
     proc = StubProcess(["hi"])
-    _agent(proc, mcp_servers=[McpServer(command="x")], thinking_level="high").run("x")
+    _agent(proc, mcp_servers=[McpServer(command="x")], thinking_level="high").prompt("x")
     p = proc.requests[0][1]
     assert p["thinkingLevel"] == "high"
     assert p["mcpServers"][0]["command"] == "x"

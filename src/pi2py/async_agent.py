@@ -2,17 +2,25 @@
 
 :class:`AsyncAgent` is the async twin of :class:`pi2py.agent.Agent` — see its
 docstring for the shared semantics (model resolution, structured output,
-audit, timeouts). Only the execution model differs: everything here is a
-coroutine or async generator on one event loop, so concurrent ``run`` calls
-interleave instead of blocking on a thread.
+steering, audit, timeouts). Only the execution model differs: ``prompt`` is a
+coroutine and ``stream`` an async generator on one event loop, so concurrent
+agents interleave instead of blocking on a thread.
+
+Every agent without an explicit ``process`` shares one sidecar per event loop.
 """
 
 import asyncio
 import time
 from typing import TYPE_CHECKING, Any, Self
 
-from pi2py.agent import _AgentCore, _run_output, write_audit
-from pi2py.async_transport import AsyncPiProcess, AsyncProcessHandle, Record
+from pi2py.agent import (
+    _DEFAULT_STRUCTURED_RETRIES,
+    _AgentCore,
+    _as_message_list,
+    _reply,
+    write_audit,
+)
+from pi2py.async_transport import AsyncProcessHandle, Record, shared_async_process
 from pi2py.render import RunPrinter
 from pi2py.skills import load_skill
 from pi2py.transport import SidecarCommandError
@@ -27,35 +35,34 @@ if TYPE_CHECKING:
     from pi2py.config import ThinkingLevel
     from pi2py.model import ModelRegistry, Provider
 
-from pi2py.agent import McpServer, RunError, RunEvent, RunOutput, Usage
+from pi2py.agent import AgentError, AgentEvent, McpServer, Reply, Usage
 
 __all__ = (
+    "AgentError",
+    "AgentEvent",
     "AsyncAgent",
-    "AsyncRunStream",
-    "AsyncSession",
+    "AsyncEventStream",
     "McpServer",
-    "RunError",
-    "RunEvent",
-    "RunOutput",
+    "Reply",
     "Usage",
 )
 
 
-class AsyncRunStream:
-    """Events of one streaming async run; ``.output`` is the result once drained."""
+class AsyncEventStream:
+    """Events of one streaming async turn; ``.output`` is the :class:`Reply` once drained."""
 
     def __init__(
-        self, events: AsyncIterator[RunEvent], output: Callable[[AsyncRunStream], RunOutput]
+        self, events: AsyncIterator[AgentEvent], output: Callable[[AsyncEventStream], Reply]
     ) -> None:
         self._events = events
         self._output = output
-        self.collected: list[RunEvent] = []
+        self.collected: list[AgentEvent] = []
         self._done = False
 
     def __aiter__(self) -> Self:
         return self
 
-    async def __anext__(self) -> RunEvent:
+    async def __anext__(self) -> AgentEvent:
         try:
             event = await anext(self._events)
         except StopAsyncIteration:
@@ -65,51 +72,24 @@ class AsyncRunStream:
         return event
 
     @property
-    def output(self) -> RunOutput:
-        """The finished run's output; only valid after the stream is exhausted."""
+    def output(self) -> Reply:
+        """The finished turn's reply; only valid after the stream is exhausted."""
         if not self._done:
             raise RuntimeError("stream is not exhausted yet — iterate it to the end first")
         return self._output(self)
 
-    async def drain(self) -> RunOutput:
+    async def drain(self) -> Reply:
         """Consume the remaining events and return ``.output``."""
         async for _ in self:
             pass
         return self.output
 
-
-class AsyncSession:
-    """Async twin of :class:`pi2py.agent.Session` — one resident conversation."""
-
-    def __init__(self, agent: AsyncAgent, session_id: str) -> None:
-        self.agent = agent
-        self.session_id = session_id
-
-    async def run(self, input: str, *, output_schema: type[BaseModel] | None = None) -> RunOutput:
-        return await self.agent._run(
-            self.agent._instructions, input, self._extra(), output_schema=output_schema
-        )
-
-    def stream(self, input: str) -> AsyncRunStream:
-        return self.agent._stream(self.agent._instructions, input, self._extra())
-
-    async def steer(self, text: str, *, follow_up: bool = False) -> None:
-        await self.agent._steer(self.session_id, text, follow_up=follow_up)
-
-    async def continue_(self) -> RunOutput:
-        return await self.agent._continue(self.session_id)
-
-    async def clear(self) -> bool:
-        return await self.agent._clear(self.session_id)
-
-    def _extra(self) -> dict[str, Any]:
-        return {"sessionId": self.session_id, "persistSession": True}
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *exc_info: object) -> None:
-        await self.clear()
+    async def print(self, *, markdown: bool = True, console: Console | None = None) -> Reply:
+        """Render the stream live in the terminal with rich and return ``.output``."""
+        with RunPrinter(console=console, markdown=markdown) as printer:
+            async for event in self:
+                printer.handle(event)
+        return self.output
 
 
 class AsyncAgent(_AgentCore):
@@ -125,7 +105,7 @@ class AsyncAgent(_AgentCore):
         mcp_servers: Sequence[McpServer] | None = None,
         thinking_level: ThinkingLevel | None = None,
         run_timeout: float | None = None,
-        structured_retries: int = 2,
+        structured_retries: int = _DEFAULT_STRUCTURED_RETRIES,
         name: str | None = None,
         audit_dir: str | Path | None = None,
         process: AsyncProcessHandle | None = None,
@@ -144,76 +124,72 @@ class AsyncAgent(_AgentCore):
             structured_retries=structured_retries,
             name=name,
             audit_dir=audit_dir,
-            owns_process=process is None,
         )
 
-    async def run(self, input: str, *, output_schema: type[BaseModel] | None = None) -> RunOutput:
-        """Run one prompt to completion; see :meth:`pi2py.agent.Agent.run`."""
-        return await self._run(self._instructions, input, {}, output_schema=output_schema)
-
-    def stream(self, input: str) -> AsyncRunStream:
-        """Stream one prompt; ``.output`` is valid once the stream is drained."""
-        return self._stream(self._instructions, input, {})
-
-    async def run_skill(
-        self, skill: str | Path, input: str, *, output_schema: type[BaseModel] | None = None
-    ) -> RunOutput:
-        return await self._run(
-            self._with_skill(load_skill(skill)), input, {}, output_schema=output_schema
-        )
-
-    def session(self, session_id: str) -> AsyncSession:
-        return AsyncSession(self, session_id)
-
-    async def print_response(
+    async def prompt(
         self,
         input: str,
         *,
-        markdown: bool = True,
-        console: Console | None = None,
-    ) -> None:
-        """Run a prompt and render it live in the terminal with rich."""
-        with RunPrinter(console=console, markdown=markdown) as printer:
-            async for event in self.stream(input):
-                printer.handle(event)
+        output_schema: type[BaseModel] | None = None,
+        skill: str | Path | None = None,
+    ) -> Reply:
+        """Run one turn to completion; see :meth:`pi2py.agent.Agent.prompt`."""
+        instructions = (
+            self._with_skill(load_skill(skill)) if skill is not None else self._instructions
+        )
+        if output_schema is not None:
+
+            async def call(ask: str | None, prompt: str) -> Reply:
+                return await self._turn(ask, prompt)
+
+            return await _adrive(self._structured_plan(instructions, input, output_schema), call)
+        return await self._turn(instructions, input)
+
+    def stream(self, input: str) -> AsyncEventStream:
+        """Run one turn, yielding :class:`AgentEvent`; ``.output`` is the reply once drained."""
+        return self._stream(self._instructions, input)
+
+    async def steer(self, text: str, *, follow_up: bool = False) -> None:
+        """Inject guidance into a turn in flight; see :meth:`pi2py.agent.Agent.steer`."""
+        await (await self._ensure_process()).request(
+            "agent.steer", {"sessionId": self._id, "text": text, "followUp": follow_up}
+        )
+
+    async def continue_run(self) -> Reply:
+        """Start the next turn without new input; see :meth:`pi2py.agent.Agent.continue_run`."""
+        return await self._ask("agent.continue", {"sessionId": self._id}, "(continue)")
+
+    async def reset(self) -> None:
+        """Forget the conversation here and in the sidecar."""
+        await (await self._ensure_process()).request("session.clear", {"sessionId": self._id})
+        self.messages = []
 
     # -- internals -----------------------------------------------------------
 
-    async def _run(
-        self,
-        instructions: str | None,
-        input: str,
-        extra: Mapping[str, Any],
-        *,
-        output_schema: type[BaseModel] | None,
-    ) -> RunOutput:
-        if output_schema is not None:
+    async def _turn(self, instructions: str | None, input: str) -> Reply:
+        return await self._ask("agent.run", self._base_payload(instructions, input), input)
 
-            async def call(ask: str | None, prompt: str) -> RunOutput:
-                return await self._run(ask, prompt, extra, output_schema=None)
-
-            return await _adrive(self._structured_plan(instructions, input, output_schema), call)
-        payload = self._base_payload(instructions, input, extra)
+    async def _ask(self, command: str, payload: dict[str, Any], input: str) -> Reply:
         started = time.monotonic()
         try:
             data = await (await self._ensure_process()).request(
-                "agent.run", payload, timeout=self._wait_timeout()
+                command, payload, timeout=self._wait_timeout()
             )
         except SidecarCommandError as exc:
-            error: BaseException = RunError(str(exc))
+            error: BaseException = AgentError(str(exc))
             write_audit(self._audit_dir, self._name, input, None, error)
             raise error from exc
         except BaseException as exc:
             write_audit(self._audit_dir, self._name, input, None, exc)
             raise
         write_audit(self._audit_dir, self._name, input, data, None)
-        return _run_output(data, started)
+        reply = _reply(data, started)
+        self.messages = reply.messages
+        return reply
 
-    def _stream(
-        self, instructions: str | None, input: str, extra: Mapping[str, Any]
-    ) -> AsyncRunStream:
-        payload = self._base_payload(instructions, input, extra)
-        events: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+    def _stream(self, instructions: str | None, input: str) -> AsyncEventStream:
+        payload = self._base_payload(instructions, input)
+        events: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         result: list[Record] = []
         t0: list[float] = []
         failure: list[BaseException] = []
@@ -221,7 +197,7 @@ class AsyncAgent(_AgentCore):
         def deliver(record: Record) -> None:
             event = record.get("event")
             if record.get("kind") == "agent" and isinstance(event, dict):
-                events.put_nowait(RunEvent(type=str(event.get("type", "")), raw=event))
+                events.put_nowait(AgentEvent(type=str(event.get("type", "")), raw=event))
 
         async def work() -> None:
             process = await self._ensure_process()
@@ -234,7 +210,7 @@ class AsyncAgent(_AgentCore):
                     on_event=deliver,
                 )
             except SidecarCommandError as exc:
-                failure.append(RunError(str(exc)))
+                failure.append(AgentError(str(exc)))
                 write_audit(self._audit_dir, self._name, input, None, exc)
             except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
                 failure.append(exc)
@@ -244,10 +220,11 @@ class AsyncAgent(_AgentCore):
                 # the time the generator is exhausted
                 write_audit(self._audit_dir, self._name, input, data, None)
                 result.append(data)
+                self.messages = _as_message_list(data.get("messages"))
             finally:
                 events.put_nowait(None)
 
-        async def generate() -> AsyncIterator[RunEvent]:
+        async def generate() -> AsyncIterator[AgentEvent]:
             task = asyncio.create_task(work(), name="pi2py-agent-run")
             while True:
                 event = await events.get()
@@ -260,58 +237,18 @@ class AsyncAgent(_AgentCore):
             if failure:
                 raise failure[0]
 
-        return AsyncRunStream(
-            generate(), lambda stream: _run_output(result[0], t0[0], stream.collected)
+        return AsyncEventStream(
+            generate(), lambda stream: _reply(result[0], t0[0], stream.collected)
         )
-
-    async def _steer(self, session_id: str, text: str, *, follow_up: bool) -> None:
-        await (await self._ensure_process()).request(
-            "agent.steer", {"sessionId": session_id, "text": text, "followUp": follow_up}
-        )
-
-    async def _continue(self, session_id: str) -> RunOutput:
-        started = time.monotonic()
-        try:
-            data = await (await self._ensure_process()).request(
-                "agent.continue", {"sessionId": session_id}, timeout=self._wait_timeout()
-            )
-        except BaseException as exc:
-            write_audit(self._audit_dir, self._name, "(continue)", None, exc)
-            raise
-        write_audit(self._audit_dir, self._name, "(continue)", data, None)
-        return _run_output(data, started)
-
-    async def _clear(self, session_id: str) -> bool:
-        if self._process is None:
-            return False
-        data = await self._process.request("session.clear", {"sessionId": session_id})
-        return bool(data.get("dropped"))
 
     async def _ensure_process(self) -> AsyncProcessHandle:
-        """Spawn the sidecar on first use without caching a failed process."""
-        if self._process is None:
-            proc = AsyncPiProcess()
-            await proc.start()
-            self._process = proc
-        return self._process
-
-    async def aclose(self) -> None:
-        """Close the sidecar process if this Agent spawned it."""
-        if self._owns_process and self._process is not None:
-            await self._process.close()
-            self._process = None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *exc_info: object) -> None:
-        await self.aclose()
+        return self._process if self._process is not None else await shared_async_process()
 
 
 async def _adrive(
-    plan: Generator[tuple[str | None, str], RunOutput, RunOutput],
-    call: Callable[[str | None, str], Awaitable[RunOutput]],
-) -> RunOutput:
+    plan: Generator[tuple[str | None, str], Reply, Reply],
+    call: Callable[[str | None, str], Awaitable[Reply]],
+) -> Reply:
     """Async form of :func:`pi2py.agent._drive`."""
     pair = next(plan)
     while True:

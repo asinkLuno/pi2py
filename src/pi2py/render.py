@@ -1,6 +1,6 @@
-"""Rich terminal rendering for streamed pi run events.
+"""Rich terminal rendering for streamed pi agent events.
 
-This is the engine behind :meth:`pi2py.Agent.print_response`: pi's output
+This is the engine behind :meth:`pi2py.EventStream.print`: pi's output
 (streamed reasoning + markdown text) rendered with rich instead of pi's own
 TUI. Reasoning streams dim above the live-updating markdown and is dropped
 from the final render.
@@ -14,11 +14,11 @@ from rich.markdown import Markdown
 from rich.text import Text
 
 if TYPE_CHECKING:
-    from pi2py.agent import RunEvent
+    from pi2py.agent import AgentEvent
 
 
 class RunPrinter:
-    """Render a stream of :class:`~pi2py.agent.RunEvent` to a terminal.
+    """Render a stream of :class:`~pi2py.agent.AgentEvent` to a terminal.
 
     Non-assistant messages and tool lifecycle events are skipped; only
     assistant reasoning and text are rendered. On a non-terminal console
@@ -47,7 +47,7 @@ class RunPrinter:
             self._live = None
         self._thinking, self._text = "", ""
 
-    def handle(self, event: RunEvent) -> None:
+    def handle(self, event: AgentEvent) -> None:
         role = (event.message or {}).get("role")
         if event.type == "message_start" and role == "assistant":
             self._thinking, self._text = "", ""

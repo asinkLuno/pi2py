@@ -27,13 +27,14 @@ import asyncio
 import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, TypeAdapter
 from pydantic_graph import EndMarker, Graph, GraphBuilder, GraphTaskRequest, Step, StepContext
 
-from pi2py.agent import Agent, McpServer, RunOutput
+from pi2py.agent import Agent, McpServer, Reply
 from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings
@@ -179,24 +180,26 @@ class NodeContext[StateT = Any, InputT = Any]:
         thinking_level: ThinkingLevel | None = None,
         skills: Sequence[str | Path] | None = None,
         session: bool | None = None,
-    ) -> RunOutput:
+    ) -> Reply:
         """One AI call; the node's config supplies anything left as ``None``."""
         # a sync node runs on the loop's thread, so the coroutine needs its own loop
-        return asyncio.run(
-            asyncio.to_thread(
-                asyncio.run,
-                self.aask(
-                    prompt,
-                    model=model,
-                    output=output,
-                    provider=provider,
-                    instructions=instructions,
-                    thinking_level=thinking_level,
-                    skills=skills,
-                    session=session,
-                ),
-            )
-        )
+        # a sync step runs on the loop's thread, so the coroutine needs a
+        # thread (and loop) of its own
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                lambda: asyncio.run(
+                    self.aask(
+                        prompt,
+                        model=model,
+                        output=output,
+                        provider=provider,
+                        instructions=instructions,
+                        thinking_level=thinking_level,
+                        skills=skills,
+                        session=session,
+                    )
+                )
+            ).result()
 
     async def aask(
         self,
@@ -209,7 +212,7 @@ class NodeContext[StateT = Any, InputT = Any]:
         thinking_level: ThinkingLevel | None = None,
         skills: Sequence[str | Path] | None = None,
         session: bool | None = None,
-    ) -> RunOutput:
+    ) -> Reply:
         cfg = self.settings.node(self.node_id)
         model = self.deps.model_overrides.get(
             self.node_id, model or cfg.model or self.settings.model
@@ -219,6 +222,13 @@ class NodeContext[StateT = Any, InputT = Any]:
                 f"node {self.node_id!r} needs a model: pass model=, set [nodes.{self.node_id}] model,"
                 " or HarnessSettings.model"
             )
+        # session=True keeps one Agent per (run lineage, node) so the node
+        # sees its own earlier turns; otherwise every ask is a fresh agent.
+        key = (
+            self.deps.harness._session_key(self.run_id, self.node_id)
+            if (session if session is not None else cfg.session)
+            else None
+        )
         agent = self.deps.harness._agent(
             model,
             provider if provider is not None else cfg.provider,
@@ -227,26 +237,21 @@ class NodeContext[StateT = Any, InputT = Any]:
             thinking_level or cfg.thinking_level or self.settings.thinking_level,
             cfg.run_timeout or self.settings.run_timeout,
             cfg.mcp_servers if cfg.mcp_servers is not None else self.settings.mcp_servers,
+            key,
         )
-        session_id = (
-            self.deps.harness._session_id(self.run_id, self.node_id)
-            if (session if session is not None else cfg.session)
-            else None
-        )
-        call = agent.session(session_id) if session_id else agent
         log = MessageLog()
 
         def patch(ops: list[dict[str, Any]]) -> None:
             for op in ops:
                 self.emit({"type": "attempt_messages", "attempt_id": self.attempt_id, **op})
 
-        def plain() -> RunOutput:
-            result = call.run(prompt, output_schema=output)
+        def plain() -> Reply:
+            result = agent.prompt(prompt, output_schema=output)
             patch(log.extend(result.new_messages))
             return result
 
-        def streamed() -> RunOutput:
-            stream = call.stream(prompt)
+        def streamed() -> Reply:
+            stream = agent.stream(prompt)
             for event in stream:
                 patch(log.feed(event))
             return stream.output
@@ -302,6 +307,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         self._steps: dict[str, AnyStep] = {}
         self._graph: Graph[Any, Any, Any, Any] | None = None
         self._process: ProcessHandle | None = process
+        self._agents: dict[str, Agent] = {}
 
     # -- defining nodes --------------------------------------------------------
 
@@ -632,6 +638,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         if self._process is not None:
             self._process.close()
             self._process = None
+            self._agents.clear()  # they hold the closed process
         self.store.close()
 
     def __enter__(self) -> Harness[StateT, OutputT, InputT]:
@@ -651,11 +658,16 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         thinking_level: ThinkingLevel | None,
         run_timeout: float | None,
         mcp_servers: Sequence[McpServer],
+        session_key: str | None,
     ) -> Agent:
+        """The agent for one node call; a session key hands back the agent
+        that already holds that conversation."""
+        if session_key is not None and session_key in self._agents:
+            return self._agents[session_key]
         if self._process is None:
             self._process = PiProcess()
             self._process.start()
-        return Agent(
+        agent = Agent(
             model=model,
             provider=provider or self.settings.provider,
             registry=self.settings.registry(),
@@ -666,9 +678,12 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             process=self._process,
             mcp_servers=mcp_servers,
         )
+        if session_key is not None:
+            self._agents[session_key] = agent
+        return agent
 
     @staticmethod
-    def _session_id(run_id: int, node_id: str) -> str:
+    def _session_key(run_id: int, node_id: str) -> str:
         return f"{run_id}:{node_id}"
 
 

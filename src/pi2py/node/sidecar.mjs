@@ -11,8 +11,9 @@
 //     correlate by id, never by order.
 //   * Out-of-band `{ type: "abort", id? }` interrupts an active agent.run.
 //   * Closing stdin drains in-flight commands, closes MCP clients, and exits.
-//   * agent.run accepts `persistSession` (keep the agent resident per
-//     sessionId for multi-turn runs; `session.clear` drops it), and
+//   * agent.run replays `messages[]` (the caller owns the transcript) on a
+//     agent resident under `sessionId` (fresh agents replay `messages[]`;
+//     agent.steer / agent.continue need it, `session.clear` drops it), takes
 //     `timeoutSeconds` (watchdog that aborts a hung run).
 //   * agent.run accepts `skills[]` (pre-discovered skill metadata): the
 //     sidecar appends pi's available_skills block to the system prompt and
@@ -235,7 +236,7 @@ async function closeAllMcp() {
 // prompt block below mirrors pi's own skill prompt — the agent sees
 // name/description/location and loads the matching SKILL.md on demand via
 // the read_skill tool. disableModelInvocation entries are excluded here;
-// Python's run_skill injects those explicitly.
+// Python's prompt(skill=...) injects those explicitly.
 function escapeXml(s) {
   return s
     .replaceAll("&", "&amp;")
@@ -298,14 +299,14 @@ async function skillReadTool(skills) {
   };
 }
 
-// --- resident sessions ----------------------------------------------------
-// `agent.run` with `persistSession: true` + `sessionId` keeps the built
-// agent alive after the run, so later runs on the same sessionId continue
-// the same in-memory transcript (no per-run re-send of history). Entries
-// are LRU-capped; a run with a different model rebuilds the agent but
-// replays the transcript (the old system message rides along — new
-// instructions are ignored). `session.clear` drops an entry.
-const MAX_RESIDENT_SESSIONS = 16;
+// --- resident agents -------------------------------------------------------
+// A caller's `sessionId` names its agent here. agent.run reuses the agent
+// resident under that id (its in-memory transcript continues) and otherwise
+// builds one that replays `messages[]`. Keeping the agent lets agent.steer
+// reach a turn in flight and agent.continue drain a queued follow-up. The
+// caller still owns the transcript (every reply echoes it back), so an
+// entry evicted by the LRU cap only costs steer/continue, never history.
+const MAX_RESIDENT_SESSIONS = 64;
 const residentAgents = new Map(); // sessionId -> { agent, model }
 
 // Wire shape for forwarded agent events: message_update keeps only the delta
@@ -329,7 +330,8 @@ const activeRuns = new Map();
 // text, the full transcript, and only-this-run messages (usage stays per-run
 // even as a resident session's transcript grows).
 function runResult(piAi, agent, previousCount) {
-  const last = agent.state.messages.findLast((m) => m.role === "assistant");
+  const messages = agent.state.messages;
+  const last = messages.findLast((m) => m.role === "assistant");
   if (!last) {
     throw new Error("agent produced no assistant message");
   }
@@ -338,11 +340,12 @@ function runResult(piAi, agent, previousCount) {
   }
   return {
     content: piAi.contentText(last.content),
-    messages: agent.state.messages,
-    newMessages: agent.state.messages.slice(previousCount),
+    // The leading system message is derived from `instructions`, not part
+    // of the conversation the caller owns.
+    messages: messages.filter((m) => m.role !== "system"),
+    newMessages: messages.slice(previousCount).filter((m) => m.role !== "system"),
   };
 }
-
 const commands = {
   ping: () => ({ pong: true, node: process.version }),
 
@@ -371,7 +374,7 @@ const commands = {
     return new Promise((resolve) => setTimeout(() => resolve({ slept: ms }), ms));
   },
 
-  // Drop a resident agent (see residentAgents); safe on unknown sessions.
+  // Drop this caller's agent; safe on an unknown session.
   "session.clear": (msg) => {
     if (typeof msg.sessionId !== "string") {
       throw new Error("session.clear needs sessionId");
@@ -380,7 +383,8 @@ const commands = {
     return { cleared: true, dropped };
   },
 
-  // Run one prompt to completion on an in-process agent.
+  // Run one prompt to completion on the agent resident under `sessionId`
+  // (a fresh one replays `messages[]`).
   //
   // `provider` is a models.json custom-provider entry (id, name, baseUrl,
   // api, apiKey, sessionHeader, compat, models[]); `model` picks one of its
@@ -388,14 +392,12 @@ const commands = {
   // session id (opencode-go needs `x-opencode-session`).
   // `mcpServers[]` (command/args/env/toolPrefix/toolTimeoutSeconds for
   // stdio, or url + toolPrefix/toolTimeoutSeconds for streamable HTTP) are
-  // connected and their tools exposed to the agent. `persistSession: true` + `sessionId` keeps the agent
-  // resident for multi-turn runs; `session.clear` drops it.
+  // connected and their tools exposed to the agent.
   // `skills[]` entries ({name, description, filePath, baseDir} from
   // Python-side discovery) add pi's available_skills prompt block plus a
   // read_skill tool serving the skill files on demand.
-  // `timeoutSeconds` arms a watchdog that aborts a hung run.
-  // With `stream: true`, pi AgentEvents are forwarded as event records
-  // (tagged with this request's id) before the response.
+  // `messages[]` is the conversation so far (without a system message);
+  // `instructions` becomes the system prompt of the agent that replays it.
   "agent.run": async (msg) => {
     const { Agent, piAi, apis } = await loadPi();
 
@@ -458,45 +460,26 @@ const commands = {
     const sessionId = msg.sessionId ?? randomUUID();
     const sessionHeaders = entry.sessionHeader ? { [entry.sessionHeader]: sessionId } : null;
 
-    const buildAgent = (replayMessages) =>
-      new Agent({
-        streamFn: (m, context, options) =>
-          models.streamSimple(m, context, {
-            ...options,
-            ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
-          }),
-        initialState: {
-          model,
-          // A replayed transcript carries its own system message;
-          // instructions only seed a fresh session.
-          ...(systemPrompt && !replayMessages ? { systemPrompt } : {}),
-          ...(replayMessages ? { messages: replayMessages } : {}),
-          ...(tools.length > 0 ? { tools } : {}),
-          ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
-        },
-        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
-      });
-
-    // Resident session (see residentAgents above): same model reuses the
-    // agent and its transcript; a different model rebuilds and replays.
-    const residentKey =
-      msg.persistSession && typeof msg.sessionId === "string" ? msg.sessionId : null;
-    let agent;
-    if (residentKey === null) {
-      agent = buildAgent();
-    } else {
-      const previous = residentAgents.get(residentKey);
-      if (previous && previous.model.id === model.id) {
-        agent = previous.agent;
-        // A later run may change the tool set (AgentState copies on assign):
-        // an explicit — possibly empty — mcpServers[] applies; absent keeps
-        // the session's tools.
-        if (Array.isArray(msg.mcpServers)) agent.state.tools = tools;
-      } else {
-        agent = buildAgent(previous ? previous.agent.state.messages : undefined);
-      }
-      residentAgents.delete(residentKey); // LRU bump to most-recent
-      residentAgents.set(residentKey, { agent, model });
+    const agent = new Agent({
+      streamFn: (m, context, options) =>
+        models.streamSimple(m, context, {
+          ...options,
+          ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
+        }),
+      initialState: {
+        model,
+        // pi prepends the system message itself when the replayed
+        // conversation does not start with one.
+        ...(systemPrompt ? { systemPrompt } : {}),
+        ...(Array.isArray(msg.messages) ? { messages: msg.messages } : {}),
+        ...(tools.length > 0 ? { tools } : {}),
+        ...(msg.thinkingLevel ? { thinkingLevel: msg.thinkingLevel } : {}),
+      },
+      ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+    });
+    if (typeof msg.sessionId === "string") {
+      residentAgents.delete(msg.sessionId); // LRU bump to most-recent
+      residentAgents.set(msg.sessionId, { agent, model });
       if (residentAgents.size > MAX_RESIDENT_SESSIONS) {
         residentAgents.delete(residentAgents.keys().next().value);
       }
@@ -553,7 +536,7 @@ const commands = {
     }
     const entry = residentAgents.get(msg.sessionId);
     if (!entry) {
-      throw new Error(`no resident session ${msg.sessionId} (steer needs persistSession)`);
+      throw new Error(`no resident session ${msg.sessionId} (no turn has run on this agent yet)`);
     }
     const message = { role: "user", content: [{ type: "text", text: String(msg.text ?? "") }] };
     if (msg.followUp) {
@@ -570,7 +553,7 @@ const commands = {
     }
     const entry = residentAgents.get(msg.sessionId);
     if (!entry) {
-      throw new Error(`no resident session ${msg.sessionId} (continue needs persistSession)`);
+      throw new Error(`no resident session ${msg.sessionId} (no turn has run on this agent yet)`);
     }
     const { piAi } = await loadPi();
     const agent = entry.agent;
@@ -611,17 +594,17 @@ let buf = "";
 // Commands queue per chain so a long handler never interleaves within a
 // chain; responses correlate by id, not order. Which chain a command runs
 // on decides its concurrency:
-//   - `session:<id>`: agent.run / session.clear on a resident session — the
-//     session's agent is single-session state, so runs on it serialize.
-//   - null (detached): agent.run without a resident session (a fresh agent
-//     each run) and the stateless `sleep` test hook run concurrently.
+//   - `session:<id>`: agent.run / session.clear on one agent — runs on the
+//     same agent serialize, so a transcript is never replayed twice at once.
+//   - null (detached): agent.run without a sessionId and the stateless
+//     `sleep` test hook run concurrently.
 //   - "global": everything else, strictly ordered.
 const chains = new Map(); // chain key -> tail promise
 const detached = new Set(); // in-flight detached promises (drain on exit)
 
 function concurrencyKey(msg) {
   if (msg.type === "agent.run") {
-    return msg.persistSession && typeof msg.sessionId === "string" ? `session:${msg.sessionId}` : null;
+    return typeof msg.sessionId === "string" ? `session:${msg.sessionId}` : null;
   }
   if (msg.type === "session.clear" && typeof msg.sessionId === "string") {
     return `session:${msg.sessionId}`;

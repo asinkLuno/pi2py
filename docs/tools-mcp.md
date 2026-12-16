@@ -43,7 +43,7 @@ agent = Agent(
     model="provider/model",
     mcp_servers=[McpServer(command=sys.executable, args=["-m", "mydb.mcp_server"])],
 )
-agent.run("库里有多少用户？")  # 模型自己调 query，看到结果后作答
+agent.prompt("库里有多少用户？")  # 模型自己调 query，看到结果后作答
 ```
 
 `McpServer` 的字段：

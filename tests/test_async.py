@@ -12,20 +12,14 @@ import os
 import shutil
 import time
 from typing import Any
-lazy from collections.abc import Mapping
-lazy from pathlib import Path
 
 import pytest
 
 from pi2py import (
-    Agent,
-    AsyncAgent,
     AsyncPiProcess,
-    McpServer,
-    RunOutput,
     SidecarTimeout,
 )
-lazy from pi2py.transport import Record
+lazy from pi2py.async_transport import _kill_async_at_exit, shared_async_process
 
 pytestmark_transport = pytest.mark.skipif(
     shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
@@ -104,232 +98,44 @@ def test_async_close_kills_process() -> None:
     asyncio.run(main())
 
 
-# ---------------------------------------------------------------------------
-# Agent facade (fake process)
+def test_shared_async_process_is_one_per_loop_and_replaces_a_dead_one() -> None:
+    async def main() -> AsyncPiProcess:
+        first = await shared_async_process()
+        assert await shared_async_process() is first
+        first.kill_hard()
+        revived = await shared_async_process()
+        assert revived is not first
+        assert revived.alive
+        return revived
+
+    revived = asyncio.run(main())
+    assert not revived.alive  # the loop's shutdown took its sidecar with it
+
+    async def main2() -> AsyncPiProcess:
+        return await shared_async_process()
+
+    fresh = asyncio.run(main2())
+    assert fresh is not revived
 
 
-class FakeAsyncProcess:
-    """Captures requests; replays a canned agent.run response."""
+def test_async_atexit_hook_kills_live_processes() -> None:
+    process = AsyncPiProcess()
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(process.start())
+    loop.close()  # not asyncio.run: no task cancellation, the sidecar stays up
+    assert process.alive
+    assert process._proc is not None
+    pid = process._proc.pid
 
-    def __init__(self, response: dict | None = None, events: list[dict] | None = None):
-        self.calls: list[tuple[str, dict[str, object], float | None]] = []
-        self._response = response or {"content": "ok"}
-        self._events = events or []
-        self.alive = True
+    _kill_async_at_exit()
 
-    async def request(
-        self,
-        command: str,
-        payload: Mapping[str, object] | None = None,
-        *,
-        timeout: float | None = None,  # noqa: ASYNC109
-        on_event: Any = None,
-    ) -> Record:
-        self.calls.append((command, dict(payload or {}), timeout))
-        if on_event is not None:
-            for event in self._events:
-                on_event({"kind": "agent", "event": event})
-        return self._response
-
-    async def close(self) -> None:
-        self.alive = False
-
-
-def test_async_agent_payload_defaults() -> None:
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=FakeAsyncProcess())
-
-    async def main() -> None:
-        await agent.run("hi")
-
-    asyncio.run(main())
-    proc = agent._process
-    assert isinstance(proc, FakeAsyncProcess)
-    command, payload, timeout = proc.calls[0]
-    assert command == "agent.run"
-    assert payload["input"] == "hi"
-    # opt-in features must not leak into the payload when unset
-    assert "persistSession" not in payload
-    assert "timeoutSeconds" not in payload
-    assert timeout is None
-
-
-def test_async_agent_session_and_timeout_payload() -> None:
-    agent = AsyncAgent(
-        model="m",
-        provider={"id": "p"},
-        run_timeout=12.0,
-        mcp_servers=[
-            McpServer(command="git-mcp", tool_prefix="git"),
-        ],
-        process=FakeAsyncProcess(),
-    )
-
-    async def main() -> None:
-        await agent.session("s1").run("hi")
-
-    asyncio.run(main())
-    proc = agent._process
-    assert isinstance(proc, FakeAsyncProcess)
-    _, payload, timeout = proc.calls[0]
-    assert payload["sessionId"] == "s1"
-    assert payload["persistSession"] is True
-    assert payload["timeoutSeconds"] == 12.0
-    mcp_servers = payload["mcpServers"]
-    assert isinstance(mcp_servers, list)
-    assert mcp_servers[0]["toolPrefix"] == "git"
-    # transport budget = watchdog + grace, so the watchdog fires first
-    assert timeout == pytest.approx(12.0 + 10.0)
-
-
-def test_async_agent_validates_arguments() -> None:
-    with pytest.raises(TypeError):
-        AsyncAgent(model="m", provider={"id": "p"}, persist_session=True)  # ty: ignore[unknown-argument]
-    with pytest.raises(ValueError, match="run_timeout"):
-        AsyncAgent(model="m", provider={"id": "p"}, run_timeout=0)
-
-
-def test_async_session_clear() -> None:
-    dropped = FakeAsyncProcess({"cleared": True, "dropped": True})
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=dropped)
-
-    async def main() -> bool:
-        return await agent.session("s1").clear()
-
-    assert asyncio.run(main()) is True
-    command, payload, _ = dropped.calls[0]
-    assert command == "session.clear"
-    assert payload == {"sessionId": "s1"}
-
-    kept = FakeAsyncProcess({"cleared": True, "dropped": False})
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=kept)
-
-    async def main2() -> bool:
-        return await agent.session("s2").clear()
-
-    assert asyncio.run(main2()) is False
-
-
-def test_async_agent_run_skill_injects_for_one_run_only(tmp_path: Path) -> None:
-    (tmp_path / "SKILL.md").write_text("---\nname: s\n---\n\nSkill body.", encoding="utf-8")
-    fake = FakeAsyncProcess()
-    agent = AsyncAgent(model="m", provider={"id": "p"}, instructions="Base.", process=fake)
-
-    async def main() -> None:
-        assert (await agent.run_skill(tmp_path, "the args")).content == "ok"
-        await agent.run("plain")
-
-    asyncio.run(main())
-    assert fake.calls[0][1]["instructions"] == "Base.\n\nSkill body."
-    assert fake.calls[0][1]["input"] == "the args"
-    assert fake.calls[1][1]["instructions"] == "Base."
-
-
-def test_async_agent_streams_events_and_new_messages() -> None:
-    fake = FakeAsyncProcess(
-        response={
-            "content": "hello",
-            "messages": [{"role": "user"}, {"role": "assistant"}],
-            "newMessages": [{"role": "assistant"}],
-        },
-        events=[{"type": "agent_start"}, {"type": "message_update", "delta": "he"}],
-    )
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=fake)
-
-    async def collect() -> list:
-        stream = agent.stream("hi")
-        events = [e async for e in stream]
-        assert stream.output.content == "hello"
-        return events
-
-    events = asyncio.run(collect())
-    assert [e.type for e in events] == ["agent_start", "message_update"]
-    # streaming requests tag the payload and install an event callback
-    _, payload, _ = fake.calls[0]
-    assert payload["stream"] is True
-
-
-def test_async_agent_output_fields() -> None:
-    fake = FakeAsyncProcess(
-        response={
-            "content": "hi there",
-            "messages": [{"role": "user"}, {"role": "assistant"}],
-            "newMessages": [{"role": "assistant"}],
-        }
-    )
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=fake)
-
-    async def main() -> RunOutput:
-        return await agent.run("hi")
-
-    result = asyncio.run(main())
-    assert result.content == "hi there"
-    assert len(result.messages) == 2
-    assert result.new_messages == [{"role": "assistant"}]
-    assert result.elapsed_ms >= 0
-
-
-# ---------------------------------------------------------------------------
-# Sync/async parity (the shared payload contract)
-
-
-def test_sync_agent_matches_async_payload() -> None:
-    """Agent and AsyncAgent must speak the same agent.run payload."""
-
-    class FakeSyncProcess:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, dict, float | None]] = []
-
-        def request(
-            self,
-            command: str,
-            payload: Mapping[str, object] | None = None,
-            *,
-            timeout: float | None = None,
-            on_event: object = None,
-        ) -> Record:
-            self.calls.append((command, dict(payload or {}), timeout))
-            return {"content": "ok"}
-
-        def close(self) -> None: ...
-
-    sync_fake = FakeSyncProcess()
-    sync_agent = Agent(
-        model="m",
-        provider={"id": "p"},
-        run_timeout=5.0,
-        process=sync_fake,
-    )
-    sync_agent.run("hi")
-
-    async_fake = FakeAsyncProcess()
-    async_agent = AsyncAgent(
-        model="m",
-        provider={"id": "p"},
-        run_timeout=5.0,
-        process=async_fake,
-    )
-    asyncio.run(async_agent.run("hi"))
-
-    _, sync_payload, sync_timeout = sync_fake.calls[0]
-    _, async_payload, async_timeout = async_fake.calls[0]
-    assert sync_payload == async_payload
-    assert sync_timeout == async_timeout
-
-
-def test_async_agent_steer_and_continue_payloads() -> None:
-    proc = FakeAsyncProcess()
-    agent = AsyncAgent(model="m", provider={"id": "p"}, process=proc)
-
-    async def main() -> RunOutput:
-        session = agent.session("s1")
-        await session.steer("focus on performance")
-        await session.steer("queue this", follow_up=True)
-        return await session.continue_()
-
-    out = asyncio.run(main())
-    assert [(c, p) for c, p, _ in proc.calls] == [
-        ("agent.steer", {"sessionId": "s1", "text": "focus on performance", "followUp": False}),
-        ("agent.steer", {"sessionId": "s1", "text": "queue this", "followUp": True}),
-        ("agent.continue", {"sessionId": "s1"}),
-    ]
-    assert out.content == "ok"
+    assert not process.alive
+    # unreaped until exit, so the best proof is that it is a zombie
+    # SIGKILL takes a moment to land
+    for _ in range(200):
+        with open(f"/proc/{pid}/stat") as f:
+            if f.read().split(")")[1].split()[0] == "Z":
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(f"sidecar {pid} still running")

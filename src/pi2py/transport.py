@@ -442,6 +442,22 @@ class PiProcess:
 
 
 _LIVE: weakref.WeakSet[PiProcess] = weakref.WeakSet()
+_shared_process: PiProcess | None = None  # strong ref: keeps the shared sidecar in _LIVE
+_shared_lock = threading.Lock()
+
+
+def shared_process() -> PiProcess:
+    """The process-wide default sidecar, started on first use and reused by
+    every :class:`pi2py.Agent` that does not inject its own ``process``.
+    Closed at interpreter exit with every other live process."""
+    global _shared_process
+    with _shared_lock:
+        if _shared_process is None or not _shared_process.alive:
+            if _shared_process is not None:
+                _shared_process.close()
+            _shared_process = PiProcess()
+            _shared_process.start()
+        return _shared_process
 
 
 def _close_at_exit() -> None:

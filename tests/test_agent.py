@@ -30,16 +30,14 @@ def test_agent_runs_a_task() -> None:
         provider=PROVIDER,
         instructions=["Answer in Chinese.", "Keep it to one sentence."],
     )
-    result = agent.run("用一句话解释什么是 JSONL 协议")
+    result = agent.prompt("用一句话解释什么是 JSONL 协议")
     assert result.content.strip()
-    agent.close()
 
 
 def test_agent_bad_model_id_is_a_clean_error() -> None:
     agent = Agent(model="no-such-model", provider=PROVIDER)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
-        agent.run("hello")
-    agent.close()
+        agent.prompt("hello")
 
 
 def test_agent_streams_events() -> None:
@@ -58,15 +56,14 @@ def test_agent_streams_events() -> None:
     final = [e for e in events if e.type == "message_end" and e.content]
     assert final
     assert final[-1].content.strip() == streamed_text.strip()
-    agent.close()
 
 
 def test_print_response_renders_to_console() -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, instructions=["Answer in Chinese."])
     buf = io.StringIO()
-    agent.print_response("用一句话解释什么是 JSONL 协议", console=Console(file=buf, width=80))
+    reply = agent.stream("用一句话解释什么是 JSONL 协议").print(console=Console(file=buf, width=80))
     assert buf.getvalue().strip()
-    agent.close()
+    assert reply.content.strip()
 
 
 def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
@@ -77,8 +74,7 @@ def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
         audit_dir=tmp_path / "logs",
         instructions="Answer briefly.",
     )
-    result = agent.run("hi")
-    agent.close()
+    result = agent.prompt("hi")
     files = sorted((tmp_path / "logs").glob("t-*.jsonl"))
     assert len(files) == 1
     entry = json.loads(files[0].read_text(encoding="utf-8"))
@@ -91,8 +87,7 @@ def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
 def test_audit_log_records_failures(tmp_path: Path) -> None:
     agent = Agent(model="no-such-model", provider=PROVIDER, name="bad", audit_dir=tmp_path)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
-        agent.run("hello")
-    agent.close()
+        agent.prompt("hello")
     entry = json.loads(next(tmp_path.glob("bad-*.jsonl")).read_text(encoding="utf-8"))
     assert "no-such-model" in entry["error"]
     assert "content" not in entry
@@ -107,4 +102,3 @@ def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
     entry = json.loads(next(tmp_path.glob("s-*.jsonl")).read_text(encoding="utf-8"))
     assert entry["content"].strip()
     assert entry["usage"]["totalTokens"] > 0
-    agent.close()

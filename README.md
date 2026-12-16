@@ -2,7 +2,7 @@
 
 从 Python 调用 [pi](https://github.com/earendil-works/pi) 的 agent 核心（[@earendil-works/pi-agent-core](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）。Python 侧只做门面，真正的 agent 循环跑在随 wheel 分发的 Node sidecar 进程里，两边用 JSONL 协议通信。
 
-`Agent` 的 API 风格仿 [agno](https://github.com/agno-agi/agno)：`agent.run()` 返回 `RunOutput`，`agent.stream()` 产出流式 `RunEvent`，`agent.print_response()` 用 rich 渲染到终端。
+`Agent` 对象就是一段对话：`agent.prompt()` 发一轮、返回 `Reply`，并记住对话供下一轮使用；`agent.stream()` 产出流式 `AgentEvent`，不传 `process` 的 agent 共用一个 sidecar。
 
 ## 安装
 
@@ -20,20 +20,20 @@ from pi2py import Agent
 # 模型来自 pi 自己的 ~/.pi/agent/models.json；也可以用 provider=... 内联一个 provider
 agent = Agent(model="dianxian-note/dots3-note-prev", instructions="用中文回答。")
 
-result = agent.run("你好")
-print(result.content)
+reply = agent.prompt("你好")
+print(reply.content)
 
-for event in agent.stream("讲个笑话"):   # 流式
+for event in agent.stream("讲个笑话"):  # 流式
     print(event.delta, end="", flush=True)
 
-agent.print_response("讲个笑话")          # rich 渲染到终端
+agent.stream("讲个笑话").print()  # rich 渲染到终端
 ```
 
 ## 能做什么
 
 | 需求 | 入口 | 文档 |
 | --- | --- | --- |
-| 单次调用、流式事件、结构化输出、多轮会话、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](docs/agent.md) |
+| 多轮对话、流式事件、结构化输出、steer、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](docs/agent.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](docs/tools-mcp.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](docs/skills.md) |
 | 把多个 AI 节点与函数节点编成图，执行记录入库、可重跑、可可视化 | `pi2py.harness.Harness` | [Harness](docs/harness.md) |

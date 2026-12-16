@@ -1,4 +1,4 @@
-"""Skills: native discovery + payload, forced injection via run_skill.
+"""Skills: native discovery + payload, forced injection via `prompt(skill=...)`.
 
 The discovery tests are pure Python (no sidecar). The end-to-end test runs
 the real sidecar against a local fake OpenAI chat-completions SSE endpoint:
@@ -239,10 +239,10 @@ def test_agent_without_skills_sends_no_skills_field(tmp_path: Path) -> None:
     assert "skills" not in agent._payload
 
 
-# --- run_skill: forced injection for one run --------------------------------
+# --- prompt(skill=...): forced injection for one turn --------------------------------
 
 
-def test_run_skill_injects_for_one_run_only(
+def test_skill_argument_injects_for_one_prompt_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "SKILL.md").write_text("---\nname: s\n---\n\nSkill body.", encoding="utf-8")
@@ -257,11 +257,11 @@ def test_run_skill_injects_for_one_run_only(
 
     monkeypatch.setattr(agent, "_process", FakeProcess())
 
-    assert agent.run_skill(tmp_path, "the args").content == "ok"
+    assert agent.prompt("the args", skill=tmp_path).content == "ok"
     assert captured[0]["instructions"] == "Base.\n\nSkill body."
     assert captured[0]["input"] == "the args"
 
-    agent.run("next question")  # plain run is unaffected
+    agent.prompt("next question")  # a plain prompt is unaffected
     assert captured[1]["instructions"] == "Base."
 
 
@@ -376,13 +376,13 @@ def test_native_skills_end_to_end(tmp_path: Path) -> None:
                 }
             ],
         }
-        with Agent(
+        agent = Agent(
             model="fake-model",
             provider=provider,
             instructions="Be terse.",
             skills=[skill_dir],
-        ) as agent:
-            out = agent.run("polish this text")
+        )
+        out = agent.prompt("polish this text")
         assert out.content == "skill body loaded"
     finally:
         server.shutdown()

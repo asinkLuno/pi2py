@@ -17,7 +17,9 @@ class State(BaseModel):
     topic: str = ""
 
 
-h = Harness(state_type=State, output_type=str, name="essay", settings=HarnessSettings(model="prov/m"))
+h = Harness(
+    state_type=State, output_type=str, name="essay", settings=HarnessSettings(model="prov/m")
+)
 
 
 @h.step
@@ -58,7 +60,9 @@ async def summarise(ctx: NodeContext[State]) -> str:
 
 
 def score(ctx: NodeContext[State]) -> int:
-    return ctx.ask(f"Rate 1-5: {ctx.inputs}", output=Rating).structured_output.score  # output= 时得到 pydantic 实例
+    return ctx.ask(
+        f"Rate 1-5: {ctx.inputs}", output=Rating
+    ).structured_output.score  # output= 时得到 pydantic 实例
 ```
 
 `ctx.ask(…)` 是同步版本。模型按 **调用处参数 > `[nodes.<id>]` 的设置 > 全局默认** 解析；三处都没有时抛 `HarnessError`。
@@ -108,7 +112,7 @@ tool_prefix = "browser"
 ```python
 first = h.run()
 if first.status == "failed":
-    h.rerun(first.run_id)                      # 原地重试失败的节点，上游不重跑
+    h.rerun(first.run_id)  # 原地重试失败的节点，上游不重跑
 again = h.rerun(
     first.run_id,
     from_node="polish",
@@ -125,12 +129,12 @@ again = h.rerun(
 ## 查询记录
 
 ```python
-h.runs()                    # 所有 run：id、状态、输出、错误、父 run
-h.attempts(run_id)          # 一次 run 里的每次节点尝试（按 seq）
-h.lineage(run_id)           # 同上，但 copied 尝试解析为它来源的原始尝试
-h.artifacts(run_id)         # 产物元数据：节点、名字、sha256、media_type、大小
-h.read(artifact)            # 读产物内容（小件在库里，大件在 blob_dir）
-h.messages(attempt_id)      # AI 节点这次尝试交换的消息
+h.runs()  # 所有 run：id、状态、输出、错误、父 run
+h.attempts(run_id)  # 一次 run 里的每次节点尝试（按 seq）
+h.lineage(run_id)  # 同上，但 copied 尝试解析为它来源的原始尝试
+h.artifacts(run_id)  # 产物元数据：节点、名字、sha256、media_type、大小
+h.read(artifact)  # 读产物内容（小件在库里，大件在 blob_dir）
+h.messages(attempt_id)  # AI 节点这次尝试交换的消息
 ```
 
 也可以直接用 SQLite：表 `runs`、`attempts`、`artifacts`、`blobs`，字段见 `pi2py.harness.db`。
@@ -138,8 +142,8 @@ h.messages(attempt_id)      # AI 节点这次尝试交换的消息
 ## 可视化
 
 ```python
-srv = h.serve(port=8765)        # 或 with h.serve() as (url, events): …，port=0 取空闲端口
-print(srv.url)                  # 浏览器打开：图 + 当前 run 的节点尝试 + 历史 run
+srv = h.serve(port=8765)  # 或 with h.serve() as (url, events): …，port=0 取空闲端口
+print(srv.url)  # 浏览器打开：图 + 当前 run 的节点尝试 + 历史 run
 ```
 
 页面把 `h.render()` 的 mermaid 图画出来：运行中的节点高亮为蓝色，完成的为绿色，失败的为红色，重跑时沿用的（复制的尝试）为灰色；右侧是节点尝试（状态、模型、用量、耗时）和运行记录，通过 `/api/events`（SSE）实时刷新。历史 run 可以在页面上切换。
@@ -160,7 +164,7 @@ cd ui && yarn dev                # 开发时热更新，/api 代理到 127.0.0.1
 AI 节点默认以流式方式调用模型，整理后的消息（去掉签名等细节）作为该次尝试的 `messages` 产物入库；`ask(..., output=Schema)` 需要结构化输出时走非流式调用，消息同样入库。函数节点没有消息，只有输入和输出。
 
 ```python
-h.run(verbose=True)              # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
+h.run(verbose=True)  # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
 ```
 
 `verbose` 只影响这一次 run（`rerun` 同理）；不传时终端保持安静，网页端仍能实时看到。

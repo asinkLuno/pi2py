@@ -28,6 +28,7 @@ logs/
 .metrics/
 .coverage
 coverage.lcov
+target/
 
 # Pi agent local settings
 .pi/

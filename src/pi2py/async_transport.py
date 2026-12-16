@@ -273,7 +273,8 @@ class AsyncPiProcess:
                 proc.kill()
         for task in (self._reader_task, self._stderr_task):
             if task is not None:
-                task.cancel()
+                with contextlib.suppress(RuntimeError):  # a closed loop cannot cancel
+                    task.cancel()
         self._proc = None
         _LIVE_ASYNC.discard(self)
 
@@ -322,6 +323,13 @@ class AsyncPiProcess:
                     continue
                 self._tap("rx", record)
                 self._dispatch(record)
+                self._dispatch(record)
+        except asyncio.CancelledError:
+            # nobody is left to read the protocol, so the sidecar is unusable:
+            # take it down rather than wait (forever) for it to exit
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            raise
         finally:
             await self._on_death(proc)
 
@@ -448,12 +456,29 @@ _LIVE_ASYNC: weakref.WeakSet[AsyncPiProcess] = weakref.WeakSet()
 
 def _kill_async_at_exit() -> None:
     # The event loop is gone by now, so graceful close() is impossible —
-    # kill and let the OS/child-watcher reap. Best effort.
+    # best effort: kill and let the OS reap.
     for process in list(_LIVE_ASYNC):
-        proc = process._proc
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, RuntimeError):
-                proc.kill()
+        process.kill_hard()
 
 
 atexit.register(_kill_async_at_exit)
+
+
+_shared_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, AsyncPiProcess] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def shared_async_process() -> AsyncPiProcess:
+    """The default sidecar for :class:`pi2py.AsyncAgent` on the running event
+    loop, started on first use. It dies with the loop; a crashed one is
+    replaced on the next call."""
+    loop = asyncio.get_running_loop()
+    process = _shared_by_loop.get(loop)
+    if process is None or not process.alive:
+        if process is not None:
+            await process.close()
+        process = AsyncPiProcess()
+        await process.start()
+        _shared_by_loop[loop] = process
+    return process

@@ -1,27 +1,26 @@
-"""pi2py — call pi's agent runtime (@earendil-works/pi-agent-core) from Python.
+r"""pi2py — call pi's agent runtime (@earendil-works/pi-agent-core) from Python.
 
 The transport layer handles node discovery, first-run sidecar install, and
 JSONL protocol clients — :class:`PiProcess` (threads) and
-:class:`AsyncPiProcess` (asyncio). On top of it, the agno-style
-:class:`Agent` / :class:`AsyncAgent` facades run prompts over any
-models.json provider, stream them as :class:`RunEvent`, and render them
-with rich (:class:`RunPrinter` / ``print_response``).
+:class:`AsyncPiProcess` (asyncio). On top of it, :class:`Agent` /
+:class:`AsyncAgent` hold a conversation with a pi agent over any
+models.json provider — :meth:`Agent.prompt` returns a :class:`Reply`,
+:meth:`Agent.stream` yields :class:`AgentEvent`\ s live.
 """
 
 from pi2py._install import SidecarInstallError, ensure_sidecar, sidecar_cache_dir
 from pi2py._node import MIN_NODE, NodeNotFoundError, find_node
 from pi2py.agent import (
     Agent,
+    AgentError,
+    AgentEvent,
+    EventStream,
     McpServer,
-    RunError,
-    RunEvent,
-    RunOutput,
-    RunStream,
-    Session,
+    Reply,
     ThinkingLevel,
     Usage,
 )
-from pi2py.async_agent import AsyncAgent, AsyncRunStream, AsyncSession
+from pi2py.async_agent import AsyncAgent, AsyncEventStream
 from pi2py.async_transport import AsyncPiProcess
 from pi2py.config import Pi2pyConfig
 from pi2py.model import (
@@ -47,10 +46,12 @@ __version__ = "0.1.0"
 __all__ = [
     "MIN_NODE",
     "Agent",
+    "AgentError",
+    "AgentEvent",
     "AsyncAgent",
+    "AsyncEventStream",
     "AsyncPiProcess",
-    "AsyncRunStream",
-    "AsyncSession",
+    "EventStream",
     "McpServer",
     "ModelInfo",
     "ModelRef",
@@ -61,13 +62,9 @@ __all__ = [
     "PiProcess",
     "PiProcessError",
     "Provider",
+    "Reply",
     "ResolvedModel",
-    "RunError",
-    "RunEvent",
-    "RunOutput",
     "RunPrinter",
-    "RunStream",
-    "Session",
     "SidecarCommandError",
     "SidecarInstallError",
     "SidecarTimeout",

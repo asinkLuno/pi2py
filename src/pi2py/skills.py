@@ -80,7 +80,7 @@ class Skill:
     base_dir: Path
     """Skill directory (parent of the file) — ``read_skill``'s read scope."""
     disable_model_invocation: bool = False
-    """Excluded from the prompt block; only explicit ``run_skill`` reaches it."""
+    """Excluded from the prompt block; only ``prompt(skill=...)`` reaches it."""
 
     def payload(self) -> dict[str, object]:
         """Sidecar wire shape for the ``agent.run`` ``skills`` field."""
@@ -94,7 +94,7 @@ class Skill:
 
 
 def load_skill(path: str | Path) -> str:
-    """Read a skill's body — for explicit forced injection (``run_skill``).
+    """Read a skill's body — for explicit forced injection (``prompt(skill=...)``).
 
     ``path`` is a SKILL.md file, a directory containing one, or any markdown
     file. YAML frontmatter is stripped — it carries routing metadata

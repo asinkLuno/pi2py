@@ -16,9 +16,9 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 | 首次安装 | `pi2py/_install.py` | 拷贝 sidecar 到用户缓存并 `npm ci` |
 | 传输层（线程） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端（事件按请求 id 路由） |
 | 传输层（asyncio） | `pi2py/async_transport.py` (`AsyncPiProcess`) | 同协议的 asyncio 版：一个事件循环驱动 reader/stderr 任务，`await request(...)` |
-| 门面（同步） | `pi2py/agent.py` (`Agent`) | agno 风格 API，把调用翻译成 `agent.run` 命令 |
+| 门面（同步） | `pi2py/agent.py` (`Agent`) | 一段对话的门面：`prompt()` / `stream()` / `steer()`，翻译成 `agent.run` 等命令 |
 | 门面（asyncio） | `pi2py/async_agent.py` (`AsyncAgent`) | 同构异步门面：方法是协程，`stream()` 是 async generator |
-| 渲染 | `pi2py/render.py` (`RunPrinter`) | rich 渲染流式 RunEvent（`print_response` 的引擎） |
+| 渲染 | `pi2py/render.py` (`RunPrinter`) | rich 渲染流式 AgentEvent（`EventStream.print()` 的引擎） |
 
 ## 启动：找 Node → 装依赖 → 握手
 
@@ -67,10 +67,10 @@ sequenceDiagram
 协议仿 pi 自己的 RPC 模式（`packages/coding-agent/docs/rpc.md`），三条不变量：
 
 - **stdout 只走协议**。一条 JSON 一个记录，严格 LF 分帧（CRLF 仅在收端容忍）。诊断一律走 stderr——两端的 JSON 解析器都**不许用 readline**，因为它还会按 U+2028/U+2029（JSON 字符串里合法）切行。
-- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它。sidecar 内部按"并发链"调度：普通命令（`ping`/`selfcheck`/MCP 连接等）共享一条 global 链严格顺序执行；`agent.run` 不带常驻 session 时各自新建 agent，**并发执行**；同一常驻 session 的 `agent.run`、`agent.continue` 与 `session.clear` 排在该 session 自己的链上顺序执行（session 的 transcript 是共享状态）。Python 侧用 `id → pending` 表 + `threading.Event`（线程版）或 `asyncio.Future`（asyncio 版）做异步匹配。
+- **按 id 关联，不按顺序**。请求带字符串 `id`，响应回显它。sidecar 内部按"并发链"调度：普通命令（`ping`/`selfcheck`/MCP 连接等）共享一条 global 链严格顺序执行；每个 `Agent` 的请求带自己的 `sessionId`，不同 agent 的 `agent.run` **并发执行**；同一 agent 的 `agent.run` 与 `agent.continue` 排在该 agent 自己的链上顺序执行（它的对话是共享状态）。Python 侧用 `id → pending` 表 + `threading.Event`（线程版）或 `asyncio.Future`（asyncio 版）做异步匹配。
 - **关 stdin 即优雅退出**。sidecar 收到 stdin `end` 后先等待在途命令排空、关闭已连的 MCP client，再 `exit(0)`。
 - **超时中断，双层看门狗**：Python 侧请求超时时发送带外控制帧 `{"type": "abort", "id": "..."}`（不进任何命令链），sidecar 按 id 找到对应 run 触发 `agent.abort()`（不带 id 则 abort 全部活跃 run）。另外 `agent.run` 的 payload 可带 `timeoutSeconds`：sidecar 自己起 setTimeout 看门狗，超时先 abort 再报错——Python 门面的 `run_timeout` 参数走的就是这一层（传输层等待预算 = `timeoutSeconds` + 10s 宽限），比杀进程温和且协议不乱。
-- **中途转向不打断 run**。`agent.steer`（`sessionId` + `text`，`followUp: true` 则排队到本轮结束后）把文本作为 user 消息注入 sidecar 里该常驻 session 的 in-flight run，下一次模型请求即带上它——命令本身走 global 链，不等该 session 链上的 run 排空；`agent.continue` 则把该 session 的 agent 继续 run（转交排队中的 steer/followUp，或从被打断的 user/tool-result 消息续生成），结果包与 `agent.run` 同构（`runResult` 共享）。
+- **中途转向不打断 run**。`agent.steer`（`sessionId` + `text`，`followUp: true` 则排队到本轮结束后）把文本作为 user 消息注入 sidecar 里该 agent 正在进行的 run，下一次模型请求即带上它——命令本身走 global 链，不等该 session 链上的 run 排空；`agent.continue` 则把该 agent 继续 run（转交排队中的 steer/followUp，或从被打断的 user/tool-result 消息续生成），结果包与 `agent.run` 同构（`runResult` 共享）。
 
 ### 记录类型（sidecar → Python）
 
@@ -83,7 +83,7 @@ sequenceDiagram
 
 请求方向只有一种记录：`{"id": "...", "type": "<命令>", ...payload}`。
 
-### 一次请求：`Agent.run()` 的完整回路
+### 一次请求：`Agent.prompt()` 的完整回路
 
 ```mermaid
 sequenceDiagram
@@ -94,16 +94,16 @@ sequenceDiagram
     participant S as sidecar.mjs
     participant A as pi Agent (Node)
 
-    T->>P: Agent.run("hi") → request("agent.run", payload)
+    T->>P: Agent.prompt("hi") → request("agent.run", payload)
     P->>P: 分配 id="7"，登记 pending
     P->>S: {"id":"7","type":"agent.run",...} + LF
-    S->>S: JSONL 分帧（只按 \n 切），无 session 的 run 并发执行
-    S->>A: 懒加载 pi → createProvider + openAICompletionsApi<br>createModels → new Agent(...).prompt(input) → waitForIdle()
-    A-->>S: 全部 messages（取最后一条 assistant 的 content）
+    S->>S: JSONL 分帧（只按 \n 切）；有 sessionId 的 run 在各自的链上并发执行
+    S->>A: 懒加载 pi → createProvider + openAICompletionsApi<br>createModels → 取该 sessionId 的 agent（没有则 new Agent(...)）→ prompt(input) → waitForIdle()
+    A-->>S: 全部 messages（取最后一条 assistant 的 content；system 不回传）
     S-->>R: {"type":"response","id":"7","success":true,"data":{...}}
     R->>R: 按 id 取出 pending，填 result，event.set()
     R-->>T: 唤醒阻塞中的 request()
-    T->>T: 组装 RunOutput(content, usage, messages)
+    T->>T: 组装 Reply(content, usage, messages)，并存为 agent.messages
 ```
 
 要点：
@@ -111,13 +111,13 @@ sequenceDiagram
 - pi 包在 sidecar 里**懒加载**——`ping` 启动时很轻，首次 `agent.run` 才 import。
 - provider 装配完全照搬 models.json 自定义条目：`createProvider` + `openAICompletionsApi()`，`compat` 原样透传给每个模型。
 - 命令内的异常（provider 配置错误、网络、模型报错）被 sidecar 捕获，变成 `success:false` 的响应——命令失败不会杀进程；只有 uncaughtException / unhandledRejection 才发 `fatal` 并退出。
-- **同一个 sidecar 的命令是串行执行的**。默认每个 `Agent` 独占一个 sidecar 进程；多 Agent 共享一个 `PiProcess` 时，长命令（如 `agent.run`）会阻塞后续命令。
+- **不同 agent 并发，同一 agent 串行**。不传 `process` 的 `Agent` 共用进程级的一个 sidecar（`pi2py.transport.shared_process()`，首次使用时启动，解释器退出时关闭）。
 
 ### 流式运行：`agent.run` + `stream: true`
 
 请求带 `stream: true` 时，sidecar 给 pi 的 `Agent` 挂一个 `subscribe` 监听器，把每个 AgentEvent 转成 `event` 记录（带 `kind:"agent"`、回显请求 id）发给 Python，**最后才发 response**。`message_update` 事件只转发 delta（事件自带的 partial 是「到目前为止的完整消息」，整条转发是 O(n²) 字节）；`message_end` 会带回完整消息，状态在消息边界自然对齐。
 
-Python 侧 `Agent.stream(input)` 返回 `RunStream`：后台线程阻塞在 `request(..., on_event=...)` 上，reader 线程按 id 把事件塞进队列，生成器从队列里逐个 `yield RunEvent`；response 到达后队列放入哨兵，生成器结束（命令失败则在 drain 完事件后抛出）。`print_response()` 就是消费同一个流，用 `render.py` 的 `RunPrinter`（rich）渲染：dim 思考流 + Live markdown，思考不落最终输出。
+Python 侧 `Agent.stream(input)` 返回 `EventStream`：后台线程阻塞在 `request(..., on_event=...)` 上，reader 线程按 id 把事件塞进队列，生成器从队列里逐个 `yield AgentEvent`；response 到达后队列放入哨兵，生成器结束（命令失败则在 drain 完事件后抛出）。`EventStream.print()` 就是消费同一个流，用 `render.py` 的 `RunPrinter`（rich）渲染：dim 思考流 + Live markdown，思考不落最终输出。
 
 ```mermaid
 sequenceDiagram
@@ -127,11 +127,11 @@ sequenceDiagram
     participant R as reader 线程
     participant S as sidecar.mjs
 
-    T->>W: run(input, stream=True) 启动 worker
+    T->>W: stream(input) 启动 worker
     W->>S: {"id":"7","type":"agent.run","stream":true,...}
     S->>S: agent.subscribe(listener)
     S-->>R: {"type":"event","kind":"agent","id":"7","event":{...delta...}}
-    R-->>T: 按 id 路由到 on_event → 队列 → yield RunEvent
+    R-->>T: 按 id 路由到 on_event → 队列 → yield AgentEvent
     S-->>R: {"type":"response","id":"7","success":true,"data":{...}}
     R-->>W: 唤醒阻塞中的 request()
     W-->>T: 队列放入哨兵，生成器结束
@@ -191,27 +191,28 @@ sequenceDiagram
 | `echo` | 回声，传输层测试 |
 | `selfcheck` | 验证 npm 安装的 pi 包真的能加载 |
 | `emit-test-event` | 发一条 `event` 记录（回显请求 `id`），测试事件分发与按 id 路由 |
-| `agent.run` | 跑一次 prompt 到结束；`stream: true` 时先转发流式 AgentEvent（`Agent` 门面使用）。payload 可选：`persistSession`+`sessionId`（常驻会话，LRU 16 个）、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块） |
-| `session.clear` | 丢弃某个常驻 session（`sessionId`），返回 `{cleared, dropped}` |
-| `agent.steer` | 向某常驻 session 进行中的 run 注入文本（`sessionId` + `text`，`followUp` 排队到本轮结束后），不等该 run 排空 |
-| `agent.continue` | 让某常驻 session 的 agent 继续下一轮（投递排队的 steer / follow-up，或从被打断的消息续生成），结果包与 `agent.run` 同构 |
+| `agent.run` | 跑一次 prompt 到结束；`stream: true` 时先转发流式 AgentEvent（`Agent` 门面使用）。payload 可选：`sessionId`（复用 sidecar 里该 id 的 agent，见下节）、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块） |
+| `session.clear` | 丢弃某个 id 对应的 agent（`sessionId`），返回 `{cleared, dropped}`；对应 `Agent.reset()` |
+| `agent.steer` | 向某 agent 进行中的 run 注入文本（`sessionId` + `text`，`followUp` 排队到本轮结束后），不等该 run 排空 |
+| `agent.continue` | 让某 agent 继续下一轮（投递排队的 steer / follow-up，或从被打断的消息续生成），结果包与 `agent.run` 同构 |
 | `sleep` | 阻塞指定毫秒，超时路径测试钩子（并发执行，不占 global 链） |
 | `die` | 模拟崩溃（延迟按指定退出码退出） |
 
-## 常驻会话（resident session）
+## 常驻 agent（resident agent）
 
-默认每次 `agent.run` 都新建一个 agent、跑完即弃——上下文要靠 Python 侧自己拼。
-`persistSession: true` + `sessionId` 改为复用：sidecar 用 `Map` 保存
-`sessionId → {agent, model}`（LRU，上限 16），同一 `sessionId` 的后续 run 直接
-续在同一 transcript 上，跨 run 状态、工具调用历史都在。换 model 时（同一 session）
-sidecar 重放旧 messages 到新 agent，instruction 不重复注入。
+每个 `Agent` 有一个固定的 `sessionId`，sidecar 用 `Map` 保存
+`sessionId → {agent, model}`（LRU，上限 64）。`agent.run` 带该 id 时优先复用已有的
+agent（内存里的 transcript 直接续上，工具调用历史都在）；没有（首次、被 LRU 淘汰、或
+`session.clear` 之后）就新建 agent 并重放 payload 里的 `messages[]`，`instructions`
+作为 system prompt。
 
-- 同一 session 的 run 与 `session.clear` 在该 session 的专属链上**串行**，不同
-  session / 无 session 的 run **并发**。
-- `session.clear` 主动丢弃；LRU 淘汰也会静默丢弃最久未用的 session。
-- 门面对应 `agent.session(session_id)` 返回的 `Session`（`run` / `stream` / `steer` / `continue_` / `clear`），用法见 [Agent 用法](agent.md)；`RunOutput.new_messages`
-  只含本轮新增的 messages（transcript 的增量），`Session.clear()` 对应 `session.clear`。
-  的薄包装。
+- 对话归 Python 侧所有：每次回复都带回完整 `messages`，`Agent.messages` 保存它并在下次
+  请求时原样发回。所以淘汰一个常驻 agent 只影响 `steer` / `continue`（它们需要那个
+  in-memory agent），不影响对话本身。
+- 同一 agent 的 run 与 `agent.continue` 在该 agent 的专属链上**串行**，不同 agent **并发**。
+- `agent.steer` / `agent.continue` 在该 id 还没有跑过任何一轮（或已被淘汰）时返回错误。
+- 门面层的 `Agent.steer()` / `Agent.continue_run()` / `Agent.reset()` 对应这三个命令，用法见
+  [Agent 用法](agent.md)；`Reply.new_messages` 只含本轮新增的 messages。
 
 ## 相关文档
 

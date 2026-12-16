@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pi2py.agent import RunEvent
+    from pi2py.agent import AgentEvent
 
 MESSAGES_ARTIFACT = "messages"
 
@@ -84,7 +84,7 @@ class MessageLog:
                 self._put(message, ops)
         return ops
 
-    def feed(self, event: RunEvent) -> list[dict[str, Any]]:
+    def feed(self, event: AgentEvent) -> list[dict[str, Any]]:
         kind = event.type
         if kind == "message_start":
             message = event.message

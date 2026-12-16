@@ -29,15 +29,13 @@ def test_bad_server_definition_fails_at_construction() -> None:
 
 
 def test_unreachable_server_fails_before_model_call() -> None:
-    with (
-        Agent(
-            model="dots3-note-prev",
-            provider=PROVIDER,
-            mcp_servers=[McpServer(command="/nonexistent-mcp-server")],
-        ) as agent,
-        pytest.raises(SidecarCommandError),
-    ):
-        agent.run("hi")
+    agent = Agent(
+        model="dots3-note-prev",
+        provider=PROVIDER,
+        mcp_servers=[McpServer(command="/nonexistent-mcp-server")],
+    )
+    with pytest.raises(SidecarCommandError):
+        agent.prompt("hi")
 
 
 class _FakeOpenAI:
@@ -131,14 +129,14 @@ def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
             ],
         }
         started = time.monotonic()
-        with Agent(
+        agent = Agent(
             model="fake-model",
             provider=provider,
             mcp_servers=[
                 McpServer(command=TEST_SERVER.command, args=list(TEST_SERVER.args), tool_timeout=3)
             ],
-        ) as agent:
-            out = agent.run("block twice")
+        )
+        out = agent.prompt("block twice")
         elapsed = time.monotonic() - started
     finally:
         server.shutdown()
@@ -155,9 +153,9 @@ def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> None:
     reason="PI2PY_TEST_API_KEY not set for live provider tests",
 )
 def test_model_calls_tool() -> None:
-    with Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER]) as agent:
-        result = agent.run("Use the add tool to compute 2 + 3. Reply with just the number.")
-        assert result.content.strip() == "5"
+    agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
+    result = agent.prompt("Use the add tool to compute 2 + 3. Reply with just the number.")
+    assert result.content.strip() == "5"
 
 
 @pytest.mark.skipif(
@@ -165,6 +163,6 @@ def test_model_calls_tool() -> None:
     reason="PI2PY_TEST_API_KEY not set for live provider tests",
 )
 def test_tool_error_is_visible_to_model() -> None:
-    with Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER]) as agent:
-        result = agent.run("Call the fail tool once, then reply with exactly the text it returned.")
-        assert "boom" in result.content.lower()
+    agent = Agent(model="dots3-note-prev", provider=PROVIDER, mcp_servers=[TEST_SERVER])
+    result = agent.prompt("Call the fail tool once, then reply with exactly the text it returned.")
+    assert "boom" in result.content.lower()

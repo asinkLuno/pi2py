@@ -9,10 +9,10 @@ from pi2py import Agent
 
 agent = Agent(
     model="provider/model",
-    skills=["/path/to/skills-dir"],      # 目录或单个 .md 都行
+    skills=["/path/to/skills-dir"],  # 目录或单个 .md 都行
     # include_default_skills=True,       # 额外扫描下面的标准位置
 )
-agent.run("帮我检查这个 .weft 文件")       # 模型自己决定 read_skill 加载
+agent.prompt("帮我检查这个 .weft 文件")  # 模型自己决定 read_skill 加载
 ```
 
 `include_default_skills=True` 追加扫描 pi 的标准位置（存在才扫）：`~/.pi/agent/skills`、`~/.agents/skills`，以及当前目录下的 `.pi/skills`、`.agents/skills`。显式传入的路径优先于默认位置，方便测试与临时覆盖。
@@ -25,15 +25,15 @@ Harness 里对应 `HarnessSettings.skills`（或 `pi2py.toml` 的 `skills = [...
 - 没有 `SKILL.md` 的目录 → 其直接 `.md` 子文件各算一个 skill，子目录继续递归；
 - frontmatter 必须有 `description`（≤ 1024 字符）才会被列出，没有的静默跳过；`SKILL.md` 缺 description 会在 stderr 告警；
 - `name` 取 frontmatter，缺省用父目录名；名字冲突时保留先发现的那个；
-- `disable-model-invocation: true` 的 skill 不进提示块，模型看不到，只能用 `run_skill()` 显式注入。
+- `disable-model-invocation: true` 的 skill 不进提示块，模型看不到，只能用 `prompt(input, skill=...)` 显式注入。
 
-## 强制注入单次运行
+## 强制注入单轮
 
 ```python
-agent.run_skill("/path/to/SKILL.md", "检查这个 .weft 文件")
+agent.prompt("检查这个 .weft 文件", skill="/path/to/SKILL.md")
 ```
 
-把该 SKILL.md 的正文追加到本次运行的 instructions 后面，只影响这一次运行，不需要事先在 `skills=` 里注册。
+把该 SKILL.md 的正文追加到这一轮的 instructions 后面，只影响这一轮，不需要事先在 `skills=` 里注册。
 
 ## 工作原理
 

@@ -146,7 +146,7 @@ def test_failed_node_is_retried_in_place_without_rerunning_upstream(
         h.run(None)
     first_run = h.runs()[0]
     assert first_run.status == "failed"
-    assert "RunError: provider returned status 503" in (first_run.error or "")
+    assert "AgentError: provider returned status 503" in (first_run.error or "")
 
     result = h.rerun(first_run.id)
     assert result.run_id == first_run.id
@@ -498,3 +498,26 @@ def test_mcp_servers_load_from_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert HarnessSettings().mcp_servers == [
         McpServer(url="https://mcp.example/mcp", tool_prefix="docs")
     ]
+
+
+def test_session_asks_share_one_conversation(h: Harness[State, str, None]) -> None:
+    proc = ScriptedProcess(lambda p: f"done {p['input']}")
+    h._process = proc
+
+    @h.step
+    def talk(ctx: NodeContext[State, None]) -> str:
+        ctx.ask("first", session=True)
+        return ctx.ask("second", session=True).content
+
+    @h.step
+    def plain(ctx: NodeContext[State, None]) -> str:
+        ctx.ask("first")
+        return ctx.ask("second").content
+
+    h.add(h.edge_from(h.start_node).to(talk), h.edge_from(talk).to(plain))
+    h.add(h.edge_from(plain).to(h.end_node))
+
+    assert h.run(None).output == "done second"
+    shared_first, shared_second, plain_first, plain_second = proc.requests
+    assert shared_second["messages"][: len(shared_first["messages"])] == shared_first["messages"]
+    assert plain_second["messages"] == plain_first["messages"]

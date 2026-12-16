@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+lazy from collections.abc import Iterator
 
 import pytest
 from rich.console import Console
@@ -26,7 +27,7 @@ from pi2py import (
     ensure_sidecar,
 )
 from pi2py._node import _candidates
-from pi2py.agent import RunEvent, RunOutput, Usage
+from pi2py.agent import AgentEvent, EventStream, Reply, Usage
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
@@ -94,15 +95,16 @@ def test_agent_recovers_after_initial_start_failure(
     )
     assert real_sidecar.is_dir()
     monkeypatch.setattr(
-        "pi2py.agent.PiProcess",
+        "pi2py.transport.PiProcess",
         lambda: FlakyProcess(sidecar_dir=tmp_path),
     )
-    with Agent(model="m", provider={"id": "p"}) as agent:
-        with pytest.raises(PiProcessError, match="transient boot failure"):
-            agent.run("first")
-        # Second call must retry spawning instead of reusing a broken PiProcess.
-        out = agent.run("second")
-        assert out.content == "ok"
+    monkeypatch.setattr("pi2py.transport._shared_process", None)
+    agent = Agent(model="m", provider={"id": "p"})
+    with pytest.raises(PiProcessError, match="transient boot failure"):
+        agent.prompt("first")
+    # Second call must retry spawning instead of reusing a broken PiProcess.
+    out = agent.prompt("second")
+    assert out.content == "ok"
 
 
 @needs_node
@@ -263,7 +265,7 @@ def test_usage_sums_messages_and_skips_non_numeric() -> None:
     assert usage.output_tokens == 12
     assert usage.total_tokens == 42
     assert usage.cost == 1.0
-    assert RunOutput("x").usage is None
+    assert Reply("x").usage is None
 
 
 def test_audit_log_sanitizes_name_and_avoids_overwrite(
@@ -280,8 +282,8 @@ def test_audit_log_sanitizes_name_and_avoids_overwrite(
         audit_dir=tmp_path,
     )
     monkeypatch.setattr(agent, "_process", StubProcess())
-    agent.run("one")
-    agent.run("two")
+    agent.prompt("one")
+    agent.prompt("two")
     # Files must stay directly inside tmp_path (no directory traversal) and not overwrite.
     files = sorted(tmp_path.glob("*.jsonl"))
     assert len(files) == 2
@@ -296,26 +298,22 @@ def test_print_response_stops_live_on_stream_error(
     stopped: list[bool] = []
     orig_stop = RunPrinter.close if hasattr(RunPrinter, "close") else None
 
-    class FailingAgent(Agent):
-        def stream(self, input: str):  # type: ignore[override]
-            def gen():
-                yield RunEvent(
-                    type="message_start",
-                    raw={"type": "message_start", "message": {"role": "assistant"}},
-                )
-                yield RunEvent(
-                    type="message_update",
-                    raw={
-                        "type": "message_update",
-                        "assistantMessageEvent": {
-                            "type": "thinking_delta",
-                            "delta": "hmm",
-                        },
-                    },
-                )
-                raise RuntimeError("stream died mid-flight")
+    def failing() -> Iterator[AgentEvent]:
+        yield AgentEvent(
+            type="message_start",
+            raw={"type": "message_start", "message": {"role": "assistant"}},
+        )
+        yield AgentEvent(
+            type="message_update",
+            raw={
+                "type": "message_update",
+                "assistantMessageEvent": {"type": "thinking_delta", "delta": "hmm"},
+            },
+        )
+        raise RuntimeError("stream died mid-flight")
 
-            return gen()
+    def unfinished(_: EventStream) -> Reply:
+        raise AssertionError("not reached")
 
     from rich.live import Live
 
@@ -331,9 +329,8 @@ def test_print_response_stops_live_on_stream_error(
 
     buf = io.StringIO()
     console = Console(file=buf, width=80, force_terminal=True)
-    agent = FailingAgent(model="m", provider={"id": "p"})
     with pytest.raises(RuntimeError, match="stream died mid-flight"):
-        agent.print_response("hi", console=console)
+        EventStream(failing(), unfinished).print(console=console)
     assert stopped, "Live.stop() was not called when stream raised mid-flight"
     _ = orig_stop
 
