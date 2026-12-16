@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, TypeAdapter
 from pydantic_graph import EndMarker, Graph, GraphBuilder, GraphTaskRequest, Step, StepContext
 
-from pi2py.agent import Agent, RunOutput
+from pi2py.agent import Agent, McpServer, RunOutput
 from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings
@@ -226,6 +226,7 @@ class NodeContext[StateT = Any, InputT = Any]:
             skills if skills is not None else cfg.skills,
             thinking_level or cfg.thinking_level or self.settings.thinking_level,
             cfg.run_timeout or self.settings.run_timeout,
+            cfg.mcp_servers if cfg.mcp_servers is not None else self.settings.mcp_servers,
         )
         session_id = (
             self.deps.harness._session_id(self.run_id, self.node_id)
@@ -649,6 +650,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         skills: Sequence[str | Path],
         thinking_level: ThinkingLevel | None,
         run_timeout: float | None,
+        mcp_servers: Sequence[McpServer],
     ) -> Agent:
         if self._process is None:
             self._process = PiProcess()
@@ -662,6 +664,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             thinking_level=thinking_level,
             run_timeout=run_timeout,
             process=self._process,
+            mcp_servers=mcp_servers,
         )
 
     @staticmethod

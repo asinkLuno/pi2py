@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.sources import TomlConfigSettingsSource
 
+from pi2py.agent import McpServer  # noqa: TC001 — pydantic resolves it at runtime
 from pi2py.config import ThinkingLevel  # noqa: TC001 — pydantic resolves it at runtime
 from pi2py.model import ModelRegistry, Provider
 from pi2py.skills import default_skill_dirs
@@ -43,6 +44,7 @@ class NodeSettings(BaseModel):
     thinking_level: ThinkingLevel | None = None
     run_timeout: float | None = Field(default=None, gt=0)
     session: bool = False
+    mcp_servers: list[McpServer] | None = None
 
 
 class HarnessSettings(BaseSettings):
@@ -64,6 +66,7 @@ class HarnessSettings(BaseSettings):
     run_timeout: float | None = Field(default=None, gt=0)
     skills: list[Path] = Field(default_factory=default_skill_dirs)
     nodes: dict[str, NodeSettings] = Field(default_factory=dict)
+    mcp_servers: list[McpServer] = Field(default_factory=list)
 
     @field_validator("providers", mode="before")
     @classmethod

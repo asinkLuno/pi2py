@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from pi2py import SidecarCommandError
+from pi2py import McpServer, SidecarCommandError
 from pi2py.harness import Harness, HarnessError, HarnessSettings, NodeContext
 from pi2py.transport import ProcessHandle, Record
 
@@ -100,6 +100,7 @@ def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]) -> N
 
     assert result.status == "completed"
     assert result.output == Score(total=9)
+    assert "mcpServers" not in proc.requests[0]  # nothing configured, nothing sent
     assert calls == ["collect"]
     attempts = result.attempts
     assert [a.node_id for a in attempts] == ["collect", "draft", "score"]
@@ -457,3 +458,43 @@ def test_verbose_run_prints_each_node(h: Harness[State, str, str]) -> None:
     assert "✓ work completed" in text
     assert f"run #{result.run_id} completed" in text
     assert h.on_event is None  # the chain is undone afterwards
+
+
+def test_mcp_servers_reach_the_agent_and_a_node_replaces_them(tmp_path: Path) -> None:
+    shared = McpServer(url="https://mcp.example/mcp")
+    browser = McpServer(command="npx", args=["-y", "chrome-devtools-mcp"], tool_prefix="browser")
+    settings = HarnessSettings(
+        model="prov/m",
+        providers={"prov": {"apiKey": "k"}},
+        mcp_servers=[shared],
+        nodes={"browse": {"mcp_servers": [browser]}},
+    )
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        input_type=str,
+        name="tools",
+        store=tmp_path / "runs.db",
+        settings=settings,
+    )
+    proc = ScriptedProcess(lambda p: "ok")
+    h._process = proc
+    plain, browse = h.ai("plain", "do"), h.ai("browse", "do")
+    h.add(h.edge_from(h.start_node).to(plain), h.edge_from(plain).to(browse))
+    h.add(h.edge_from(browse).to(h.end_node))
+
+    assert h.run("x").status == "completed"
+
+    default, own = (r["mcpServers"] for r in proc.requests)
+    assert default == [shared.payload()]
+    assert own == [browser.payload()]
+
+
+def test_mcp_servers_load_from_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pi2py.toml").write_text(
+        '[[mcp_servers]]\nurl = "https://mcp.example/mcp"\ntool_prefix = "docs"\n', encoding="utf-8"
+    )
+    assert HarnessSettings().mcp_servers == [
+        McpServer(url="https://mcp.example/mcp", tool_prefix="docs")
+    ]
