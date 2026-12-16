@@ -12,7 +12,7 @@ how to build it.
 import json
 import queue
 import threading
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -138,15 +138,14 @@ class HarnessServer:
                 if path == "/api/graph":
                     return {"name": h.name, "mermaid": h.render(), "nodes": h.node_ids}
                 if path == "/api/runs":
-                    return [_run(r) for r in h.runs()]
-                if len(parts) == 4 and parts[2].isdigit() and parts[3] == "attempts":
-                    run_id = int(parts[2])
-                    h.store.get_run(run_id)
-                    return [_attempt(a) for a in h.attempts(run_id)]
-                if len(parts) == 4 and parts[2].isdigit() and parts[3] == "messages":
-                    attempt_id = int(parts[2])
-                    h.store.get_attempt(attempt_id)  # 404 for unknown ids
-                    return h.messages(attempt_id)
+                    return [asdict(r) for r in h.runs()]
+                match parts:
+                    case ["api", "runs", run_id, "attempts"] if run_id.isdigit():
+                        h.store.get_run(int(run_id))  # 404 for unknown ids
+                        return [asdict(a) for a in h.attempts(int(run_id))]
+                    case ["api", "attempts", attempt_id, "messages"] if attempt_id.isdigit():
+                        h.store.get_attempt(int(attempt_id))
+                        return h.messages(int(attempt_id))
                 raise StoreError(f"unknown resource {path!r}")
 
             def _json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
@@ -209,14 +208,6 @@ class HarnessServer:
                 """Keep the console quiet; the page is the UI."""
 
         return Handler
-
-
-def _run(r: Any) -> dict[str, Any]:
-    return {k: getattr(r, k) for k in r.__dataclass_fields__}
-
-
-def _attempt(a: Any) -> dict[str, Any]:
-    return {k: getattr(a, k) for k in a.__dataclass_fields__}
 
 
 def serve(harness: Harness[Any, Any, Any], *, port: int = 0) -> HarnessServer:

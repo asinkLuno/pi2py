@@ -22,21 +22,22 @@ Discovery rules (per pi):
   the parent directory name; name collisions keep the first skill and warn.
 """
 
+import logging
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
-lazy from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+log = logging.getLogger(__name__)
 
 _NAME_RE = re.compile(r"^[a-z0-9-]+$")
 _MAX_NAME_LENGTH = 64
 _MAX_DESCRIPTION_LENGTH = 1024
 
 __all__ = ["Skill", "default_skill_dirs", "load_skill", "load_skills"]
-
-
-def _warn(message: str) -> None:
-    print(f"pi2py: {message}", file=sys.stderr)
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
@@ -116,7 +117,7 @@ def _skill_from_file(path: Path) -> Skill | None:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        _warn(f"cannot read skill file {path}: {exc!r}")
+        log.warning("cannot read skill file %s: %r", path, exc)
         return None
     block, _ = _split_frontmatter(text)
     fm = _parse_frontmatter(block)
@@ -125,20 +126,24 @@ def _skill_from_file(path: Path) -> Skill | None:
         # Only a declared SKILL.md merits a warning; loose markdown without
         # a description is not a skill, same as pi.
         if path.name == "SKILL.md":
-            _warn(f"skill has no description, skipped: {path}")
+            log.warning("skill has no description, skipped: %s", path)
         return None
 
     name = fm.get("name") or path.parent.name
     if len(name) > _MAX_NAME_LENGTH:
-        _warn(f"skill name exceeds {_MAX_NAME_LENGTH} characters: {name} ({path})")
+        log.warning("skill name exceeds %d characters: %s (%s)", _MAX_NAME_LENGTH, name, path)
     if not _NAME_RE.match(name):
-        _warn(
-            f"skill name contains invalid characters (lowercase a-z, 0-9, hyphens): {name} ({path})"
+        log.warning(
+            "skill name contains invalid characters (lowercase a-z, 0-9, hyphens): %s (%s)",
+            name,
+            path,
         )
     elif name.startswith("-") or name.endswith("-"):
-        _warn(f"skill name must not start or end with a hyphen: {name} ({path})")
+        log.warning("skill name must not start or end with a hyphen: %s (%s)", name, path)
     if len(description) > _MAX_DESCRIPTION_LENGTH:
-        _warn(f"skill description exceeds {_MAX_DESCRIPTION_LENGTH} characters: {name} ({path})")
+        log.warning(
+            "skill description exceeds %d characters: %s (%s)", _MAX_DESCRIPTION_LENGTH, name, path
+        )
 
     resolved = path.resolve()
     return Skill(
@@ -191,7 +196,7 @@ def load_skills(paths: Sequence[str | Path]) -> list[Skill]:
     for raw in paths:
         path = Path(raw).expanduser()
         if not path.exists():
-            _warn(f"skill path does not exist: {path}")
+            log.warning("skill path does not exist: %s", path)
             continue
         if path.is_dir():
             found = _skills_from_dir(path)
@@ -199,7 +204,7 @@ def load_skills(paths: Sequence[str | Path]) -> list[Skill]:
             skill = _skill_from_file(path)
             found = [skill] if skill is not None else []
         else:
-            _warn(f"skill path is not a markdown file or directory: {path}")
+            log.warning("skill path is not a markdown file or directory: %s", path)
             continue
         for skill in found:
             if skill.file_path in seen_files:
@@ -207,9 +212,11 @@ def load_skills(paths: Sequence[str | Path]) -> list[Skill]:
             seen_files.add(skill.file_path)
             existing = by_name.get(skill.name)
             if existing is not None:
-                _warn(
-                    f'skill name "{skill.name}" collision: keeping {existing.file_path}, '
-                    f"skipping {skill.file_path}"
+                log.warning(
+                    'skill name "%s" collision: keeping %s, skipping %s',
+                    skill.name,
+                    existing.file_path,
+                    skill.file_path,
                 )
                 continue
             by_name[skill.name] = skill

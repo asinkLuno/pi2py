@@ -124,7 +124,7 @@ again = await h.rerun(
     patch_inputs="新的输入",
     set_model={"polish": "prov/other"},
 )
-````
+```
 
 - 不带 `from_node`：在**同一个 run** 里重试最后一个失败的节点，新尝试的 `parent_attempt_id` 指向失败的那次。
 - 带 `from_node`：创建**子 run**（`parent_run_id`、`from_node` 记在 runs 表），上游节点的尝试以 `copied` 状态复制过来，然后从该节点开始执行。`patch_state` / `patch_inputs` 覆盖它看到的状态和输入，`set_model` 按节点 id 换模型。

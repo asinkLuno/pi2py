@@ -23,7 +23,7 @@ Harness 里由 `[nodes.<id>] skills` 指定每个 AI 节点的 skills（见 [Har
 
 - 目录里有 `SKILL.md` → 整个目录是一个 skill（不再向内递归）；
 - 没有 `SKILL.md` 的目录 → 其直接 `.md` 子文件各算一个 skill，子目录继续递归；
-- frontmatter 必须有 `description`（≤ 1024 字符）才会被列出，没有的静默跳过；`SKILL.md` 缺 description 会在 stderr 告警；
+- frontmatter 必须有 `description`（≤ 1024 字符）才会被列出，没有的静默跳过；`SKILL.md` 缺 description 会记一条 warning 日志（logger `pi2py.skills`）；
 - `name` 取 frontmatter，缺省用父目录名；名字冲突时保留先发现的那个；
 - `disable-model-invocation: true` 的 skill 不进提示块，模型看不到，只能用 `prompt(input, skill=...)` 显式注入。
 

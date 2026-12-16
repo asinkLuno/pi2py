@@ -18,13 +18,13 @@ event loop.
 
 import asyncio
 import json
+import logging
 import re
-import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -32,12 +32,15 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from rich.console import Console
 
+
 from pi2py.config import THINKING_LEVELS, ThinkingLevel
-from pi2py.model import ModelInfo, ModelRegistry, ModelResolutionError, Provider, ResolvedModel
+from pi2py.model import ModelRegistry, Provider, ResolvedModel
 from pi2py.render import RunPrinter
 from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.structured import StructuredOutputError, parse_structured, schema_prompt
 from pi2py.transport import ProcessHandle, Record, SidecarCommandError, shared_process
+
+log = logging.getLogger(__name__)
 
 __all__ = (
     "Agent",
@@ -47,7 +50,6 @@ __all__ = (
     "McpServer",
     "Reply",
     "Usage",
-    "write_audit",
 )
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -128,6 +130,15 @@ def _computed_total(raw: Mapping[str, object]) -> float:
 def _cost(raw: Mapping[str, object]) -> object:
     cost = raw.get("cost")
     return cost.get("total", 0) if isinstance(cost, Mapping) else cost
+
+
+@dataclass
+class _Streamed:
+    """What one background ``agent.run`` produced, read by the stream once it drains."""
+
+    started: float = 0.0
+    data: Record = field(default_factory=dict)
+    error: BaseException | None = None
 
 
 @dataclass
@@ -335,8 +346,8 @@ class Agent:
     :meth:`prompt` writes one summary JSONL entry — input, output, aggregated
     usage, or the error — to ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
 
-    Every agent shares the process-wide sidecar unless ``process`` injects
-    another :class:`pi2py.transport.PiProcess`.
+    Every agent in an event loop shares that loop's sidecar unless ``process``
+    injects another :class:`pi2py.transport.PiProcess`.
     """
 
     def __init__(
@@ -357,15 +368,7 @@ class Agent:
         process: ProcessHandle | None = None,
     ) -> None:
         resolved = _resolve_model(model, provider, registry)
-        if thinking_level is not None and thinking_level not in THINKING_LEVELS:
-            raise ValueError(
-                f"invalid thinking_level {thinking_level!r}; "
-                f"expected one of {sorted(THINKING_LEVELS)}"
-            )
-        if run_timeout is not None and run_timeout <= 0:
-            raise ValueError("run_timeout must be positive when given")
-        if structured_retries < 0:
-            raise ValueError("structured_retries must be >= 0")
+        _check_options(thinking_level, run_timeout, structured_retries)
         skill_paths: list[str | Path] = list(skills) if skills else []
         if include_default_skills:
             skill_paths.extend(default_skill_dirs())
@@ -373,15 +376,9 @@ class Agent:
         self._instructions = (
             instructions if isinstance(instructions, str) else "\n".join(instructions or [])
         ) or None
-        self._payload: dict[str, Any] = resolved.payload()
-        if run_timeout is not None:
-            self._payload["timeoutSeconds"] = run_timeout
-        if thinking_level is not None:
-            self._payload["thinkingLevel"] = thinking_level
-        if mcp_servers:
-            self._payload["mcpServers"] = [s.payload() for s in mcp_servers]
-        if self._skills:
-            self._payload["skills"] = [s.payload() for s in self._skills]
+        self._payload = _agent_payload(
+            resolved, run_timeout, thinking_level, mcp_servers, self._skills
+        )
         self._run_timeout = run_timeout
         self._structured_retries = structured_retries
         self._name = name or "run"
@@ -492,12 +489,12 @@ class Agent:
             )
         except SidecarCommandError as exc:
             error: BaseException = AgentError(str(exc))
-            write_audit(self._audit_dir, self._name, input, None, error)
+            self._audit(input, None, error)
             raise error from exc
         except BaseException as exc:
-            write_audit(self._audit_dir, self._name, input, None, exc)
+            self._audit(input, None, exc)
             raise
-        write_audit(self._audit_dir, self._name, input, data, None)
+        self._audit(input, data, None)
         reply = _reply(data, started)
         self.messages = reply.messages
         return reply
@@ -505,9 +502,7 @@ class Agent:
     def _stream(self, instructions: str | None, input: str) -> EventStream:
         payload = self._base_payload(instructions, input)
         events: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
-        result: list[Record] = []
-        t0: list[float] = []
-        failure: list[BaseException] = []
+        outcome = _Streamed()
 
         def deliver(record: Record) -> None:
             event = record.get("event")
@@ -516,7 +511,7 @@ class Agent:
 
         async def work() -> None:
             process = await self._ensure_process()
-            t0.append(time.monotonic())
+            outcome.started = time.monotonic()
             try:
                 data = await process.request(
                     "agent.run",
@@ -525,16 +520,16 @@ class Agent:
                     on_event=deliver,
                 )
             except SidecarCommandError as exc:
-                failure.append(AgentError(str(exc)))
-                write_audit(self._audit_dir, self._name, input, None, exc)
+                outcome.error = AgentError(str(exc))
+                self._audit(input, None, exc)
             except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
-                failure.append(exc)
-                write_audit(self._audit_dir, self._name, input, None, exc)
+                outcome.error = exc
+                self._audit(input, None, exc)
             else:
                 # written before the None sentinel, so the file exists by
                 # the time the stream is exhausted
-                write_audit(self._audit_dir, self._name, input, data, None)
-                result.append(data)
+                self._audit(input, data, None)
+                outcome.data = data
                 self.messages = _as_message_list(data.get("messages"))
             finally:
                 events.put_nowait(None)
@@ -549,10 +544,12 @@ class Agent:
             # A stream abandoned early simply stops — work() keeps running to
             # completion (its audit entry still lands).
             await task
-            if failure:
-                raise failure[0]
+            if outcome.error is not None:
+                raise outcome.error
 
-        return EventStream(generate(), lambda stream: _reply(result[0], t0[0], stream.collected))
+        return EventStream(
+            generate(), lambda stream: _reply(outcome.data, outcome.started, stream.collected)
+        )
 
     async def _ensure_process(self) -> ProcessHandle:
         return self._process if self._process is not None else await shared_process()
@@ -574,10 +571,72 @@ class Agent:
             "input": input,
         }
 
+    def _audit(self, input: str, data: Record | None, error: BaseException | None) -> None:
+        """Write one summary entry of the turn to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
+
+        Called for successes and failures alike — an audit log that only
+        remembers successes is not an audit log. Best effort on the write
+        itself: an unwritable audit dir must not lose a finished model call,
+        so it is logged instead of raised.
+        """
+        if self._audit_dir is None:
+            return
+        entry: dict[str, object] = {"ts": time.time(), "name": self._name, "input": input}
+        if error is not None:
+            entry["error"] = repr(error)
+        else:
+            assert data is not None
+            entry["content"] = str(data.get("content", ""))
+            entry["usage"] = _audit_usage(data)
+        try:
+            self._audit_dir.mkdir(parents=True, exist_ok=True)
+            safe = _sanitize_audit_name(self._name)
+            ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%f")
+            suffix = uuid.uuid4().hex[:6]
+            (self._audit_dir / f"{safe}-{ts}-{suffix}.jsonl").write_text(
+                json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            log.warning("audit log write failed: %r", exc)
+
     def _with_skill(self, body: str) -> str | None:
         """Base instructions with a skill body forced after them."""
         base = self._instructions
         return f"{base}\n\n{body}" if base else body
+
+
+def _check_options(
+    thinking_level: ThinkingLevel | None, run_timeout: float | None, structured_retries: int
+) -> None:
+    """Reject an unknown thinking level, a non-positive timeout or negative retries."""
+    if thinking_level is not None and thinking_level not in THINKING_LEVELS:
+        raise ValueError(
+            f"invalid thinking_level {thinking_level!r}; expected one of {sorted(THINKING_LEVELS)}"
+        )
+    if run_timeout is not None and run_timeout <= 0:
+        raise ValueError("run_timeout must be positive when given")
+    if structured_retries < 0:
+        raise ValueError("structured_retries must be >= 0")
+
+
+def _agent_payload(
+    resolved: ResolvedModel,
+    run_timeout: float | None,
+    thinking_level: ThinkingLevel | None,
+    mcp_servers: Sequence[McpServer] | None,
+    skills: Sequence[Skill],
+) -> dict[str, Any]:
+    """The agent config every turn sends: the model plus the optional extras."""
+    payload = resolved.payload()
+    if run_timeout is not None:
+        payload["timeoutSeconds"] = run_timeout
+    if thinking_level is not None:
+        payload["thinkingLevel"] = thinking_level
+    if mcp_servers:
+        payload["mcpServers"] = [s.payload() for s in mcp_servers]
+    if skills:
+        payload["skills"] = [s.payload() for s in skills]
+    return payload
 
 
 def _resolve_model(
@@ -587,11 +646,7 @@ def _resolve_model(
     if provider is None:
         return (registry or ModelRegistry.default()).resolve(model)
     p = provider if isinstance(provider, Provider) else Provider.model_validate(provider)
-    if p.models and not any(m.id == model for m in p.models):
-        known = ", ".join(m.id for m in p.models)
-        raise ModelResolutionError(f"model {model!r} not in provider {p.id!r}; available: {known}")
-    info = next((m for m in p.models if m.id == model), ModelInfo(id=model))
-    return ResolvedModel(p, info)
+    return ResolvedModel(p, p.model(model))
 
 
 def _merged(attempts: list[Reply], *, content: str, structured_output: Any) -> Reply:
@@ -627,43 +682,7 @@ def _reply(data: Record, started: float, events: list[AgentEvent] | None = None)
     )
 
 
-def _audit_usage(data: Record | None) -> dict[str, int | float] | None:
-    if data is None:
-        return None
+def _audit_usage(data: Record) -> dict[str, int | float] | None:
+    """Token and cost totals of a turn, or `None` when the sidecar reported none."""
     usage = Usage.from_messages(_as_message_list(data.get("newMessages")))
     return usage.as_dict() if usage is not None else None
-
-
-def write_audit(
-    audit_dir: Path | None,
-    name: str,
-    input: str,
-    data: Record | None,
-    error: BaseException | None,
-) -> None:
-    """One summary entry per turn to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
-
-    Failures are logged and re-raised by the caller — an audit log that
-    only remembers successes is not an audit log. Best effort on the
-    write itself: an unwritable audit dir must not lose a finished
-    model call, so it complains on stderr instead of raising.
-    """
-    if audit_dir is None:
-        return
-    entry: dict[str, object] = {"ts": time.time(), "name": name, "input": input}
-    if error is not None:
-        entry["error"] = repr(error)
-    else:
-        assert data is not None
-        entry["content"] = str(data.get("content", ""))
-        entry["usage"] = _audit_usage(data)
-    try:
-        audit_dir.mkdir(parents=True, exist_ok=True)
-        safe = _sanitize_audit_name(name)
-        ts = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
-        suffix = uuid.uuid4().hex[:6]
-        (audit_dir / f"{safe}-{ts}-{suffix}.jsonl").write_text(
-            json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-    except OSError as exc:
-        print(f"pi2py: audit log write failed: {exc!r}", file=sys.stderr)

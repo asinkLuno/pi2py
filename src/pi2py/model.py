@@ -127,6 +127,21 @@ class Provider(BaseModel):
         data["models"] = [m.payload() for m in self.models]
         return {k: v for k, v in data.items() if v not in ({}, [])}
 
+    def model(self, model_id: str) -> ModelInfo:
+        """The declared model with this id.
+
+        With no models declared the sidecar is the judge and any id is accepted.
+        """
+        if not self.models:
+            return ModelInfo(id=model_id)
+        for m in self.models:
+            if m.id == model_id:
+                return m
+        known = ", ".join(m.id for m in self.models)
+        raise ModelResolutionError(
+            f"model {model_id!r} not in provider {self.id!r}; available: {known}"
+        )
+
 
 class ModelRef(BaseModel):
     """``provider/model`` — or a bare ``model`` when unambiguous."""
@@ -198,7 +213,7 @@ class ModelRegistry:
                 raise ModelResolutionError(
                     f"unknown provider {ref.provider!r}; known: {sorted(self.providers) or 'none'}"
                 )
-            return ResolvedModel(provider, self._model_in(provider, ref.id))
+            return ResolvedModel(provider, provider.model(ref.id))
         hits = [
             ResolvedModel(p, m) for p in self.providers.values() for m in p.models if m.id == ref.id
         ]
@@ -212,18 +227,6 @@ class ModelRegistry:
                 f"model {ref.id!r} is ambiguous; qualify it as provider/model: {candidates}"
             )
         return hits[0]
-
-    @staticmethod
-    def _model_in(provider: Provider, model_id: str) -> ModelInfo:
-        if not provider.models:  # nothing declared: the sidecar is the judge
-            return ModelInfo(id=model_id)
-        for m in provider.models:
-            if m.id == model_id:
-                return m
-        known = ", ".join(m.id for m in provider.models) or "none"
-        raise ModelResolutionError(
-            f"model {model_id!r} not in provider {provider.id!r}; available: {known}"
-        )
 
     def _catalog(self) -> str:
         return ", ".join(f"{p.id}/{m.id}" for p in self.providers.values() for m in p.models)

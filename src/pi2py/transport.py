@@ -22,8 +22,8 @@ import asyncio
 import atexit
 import contextlib
 import json
+import logging
 import os
-import sys
 import weakref
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -462,8 +462,10 @@ def _log_task_failure(task: asyncio.Future) -> None:
         return
     exc = task.exception()
     if exc is not None:
-        print(f"pi2py: async on_event/on_record failed: {exc!r}", file=sys.stderr)
+        log.warning("async on_event/on_record failed: %r", exc)
 
+
+log = logging.getLogger(__name__)
 
 _LIVE: weakref.WeakSet[PiProcess] = weakref.WeakSet()
 

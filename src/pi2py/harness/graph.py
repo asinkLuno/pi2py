@@ -580,9 +580,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         if session_key is not None:
             self._agents[session_key] = agent
         return agent
-        if session_key is not None:
-            self._agents[session_key] = agent
-        return agent
 
     @staticmethod
     def _session_key(run_id: int, node_id: str) -> str:
