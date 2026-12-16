@@ -190,7 +190,7 @@ class NodeContext[StateT = Any, InputT = Any]:
 
     def emit(self, event: dict[str, Any]) -> None:
         """Send a progress event about this attempt to ``harness.on_event``."""
-        self.deps.emit({"type": "attempt_event", "seq": self.seq, "node_id": self.node_id, **event})
+        self.deps.emit({**event, "type": "attempt_event", "seq": self.seq, "node_id": self.node_id})
 
     async def ask(
         self,

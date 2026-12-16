@@ -86,7 +86,9 @@ def h() -> Harness[State, str, str]:
     )
 
 
-async def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]) -> None:
+async def test_run_records_every_node_as_an_attempt(
+    h: Harness[State, str, None], capsys: pytest.CaptureFixture[str]
+) -> None:
     proc = ScriptedProcess(
         lambda p: (
             '{"total": 9}'
@@ -109,6 +111,7 @@ async def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]
 
     result = await h.run(None, state=State(topic="graphs"))
 
+    assert capsys.readouterr().out == ""  # quiet unless verbose
     assert result.output == Score(total=9)
     assert "mcpServers" not in proc.requests[0]  # nothing configured, nothing sent
     assert calls == ["collect"]
@@ -142,9 +145,37 @@ async def test_failed_ai_node_fails_the_run_with_its_error(h: Harness[State, str
     assert (run.attempts[0].node_id, run.attempts[0].status) == ("work", "error")
 
 
-def test_unknown_node_is_a_clear_error(h: Harness[State, str, None]) -> None:
+def test_step_names_a_node_and_an_unknown_node_is_a_clear_error(
+    h: Harness[State, str, None],
+) -> None:
+    @h.step(node_id="renamed")
+    def whatever(ctx: NodeContext[State, None]) -> str:
+        return "x"
+
+    assert h.node("renamed") is whatever
     with pytest.raises(HarnessError, match="unknown node"):
         h.node("nope")
+
+
+async def test_ai_node_takes_its_model_from_the_argument_then_the_node_then_the_global() -> None:
+    settings = HarnessSettings(
+        model="prov/global",
+        providers={"prov": {"apiKey": "k"}},
+        nodes={"draft": {"model": "prov/node"}},
+    )
+    h = Harness(state_type=State, output_type=str, name="essay", settings=settings)
+    h._process = ScriptedProcess(lambda p: "ok")
+    draft, arg, plain = (
+        h.ai("draft", "hi"),
+        h.ai("arg", "hi", model="prov/arg"),
+        h.ai("plain", "hi"),
+    )
+    h.add(h.edge_from(h.start_node).to(draft), h.edge_from(draft).to(arg))
+    h.add(h.edge_from(arg).to(plain), h.edge_from(plain).to(h.end_node))
+
+    await h.run(None)
+
+    assert [a.model for a in h.runs()[0].attempts] == ["prov/node", "prov/arg", "prov/global"]
 
 
 async def test_ai_node_without_any_model_is_a_clear_error() -> None:
@@ -183,6 +214,7 @@ async def test_events_report_every_attempt_and_the_run(h: Harness[State, str, st
 
     @h.step
     def boom(ctx: NodeContext[State, None]) -> str:
+        ctx.emit({"type": "progress", "done": True})  # a node's own progress event
         if fail["yes"]:
             raise ValueError("nope")
         return "fine"
@@ -197,17 +229,19 @@ async def test_events_report_every_attempt_and_the_run(h: Harness[State, str, st
     kinds = [(e["type"], e.get("node_id"), e.get("status")) for e in events]
     assert kinds == [
         ("attempt_started", "boom", "running"),
+        ("attempt_event", "boom", None),
         ("attempt_finished", "boom", "error"),
         ("run_finished", None, "failed"),
         ("attempt_started", "boom", "running"),
+        ("attempt_event", "boom", None),
         ("attempt_finished", "boom", "completed"),
         ("attempt_started", "work", "running"),
         ("attempt_finished", "work", "completed"),
         ("run_finished", None, "completed"),
     ]
+    assert events[0]["type"] == "attempt_started"
     assert (events[0]["run_id"], events[0]["seq"]) == (1, 1)
-    assert events[0]["seq"] == 1
-    assert events[1]["error"] == "ValueError: nope"
+    assert events[2]["error"] == "ValueError: nope"
     assert events[-1]["output"] == "ok"
 
 
@@ -368,7 +402,7 @@ async def test_verbose_run_prints_each_node(h: Harness[State, str, str]) -> None
     assert "look" in text
     assert "⚙ read(" in text
     assert "↳ read: data · 12 ms" in text
-    assert "✓ work completed" in text
+    assert "✓ work completed · 10→5 tok · $0.2500" in text
     assert f"run #{result.id} completed" in text
     assert h.on_event is None  # the chain is undone afterwards
 
