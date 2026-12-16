@@ -1,24 +1,51 @@
 # pi2py
 
-从 Python 同步调用 pi 的 agent 运行时（[@earendil-works/pi-agent-core](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）：Python 侧发起请求，由打包在 wheel 里的 Node sidecar 进程代理到 pi 核心，JSONL 协议通信。另有 asyncio 传输（`pi2py.async_transport`）与异步门面（`pi2py.async_agent`）。
+从 Python 调用 [pi](https://github.com/earendil-works/pi) 的 agent 核心（[@earendil-works/pi-agent-core](https://www.npmjs.com/package/@earendil-works/pi-agent-core)）。Python 侧只做门面，真正的 agent 循环跑在随 wheel 分发的 Node sidecar 进程里，两边用 JSONL 协议通信。
 
-- `Agent`：agno 风格的门面，支持任意 `models.json` provider、流式事件、rich 渲染、审计日志
-- `pi2py.harness`：用 pydantic-graph 2.x 把 AI 节点和函数节点编成一张图，执行记录与产物写入 SQLite，支持从指定节点重跑，`h.serve()` 打开实时图视图（[docs/harness.md](docs/harness.md)）
+`Agent` 的 API 风格仿 [agno](https://github.com/agno-agi/agno)：`agent.run()` 返回 `RunOutput`，`agent.stream()` 产出流式 `RunEvent`，`agent.print_response()` 用 rich 渲染到终端。
 
-## 三条命令
+## 安装
 
-```bash
-uv sync                 # 安装（按 uv.lock 重建 .venv，含 dev 组）
-uv run python -c "..."  # 库用法见 docs/
-uv run pytest -q        # 测试
-```
-
-其他：
+需要 Python ≥ 3.15 和 Node.js ≥ 22.19.0。首次调用时 pi2py 自动定位 Node，并把 sidecar 依赖安装到 `~/.cache/pi2py/`。
 
 ```bash
-uv run --group docs mkdocs serve   # 本地文档（mkdocs.yml）
-uv run ty check         # 类型检查
-uv run ruff check .     # lint（配置见 pyproject.toml [tool.ruff]）
+uv sync            # 在本仓库里：按 uv.lock 重建 .venv
 ```
 
-文档站：[docs/index.md](docs/index.md) 起步；Agent 用法、MCP 工具、Skills、Harness、Sidecar 机制各一页，见 `docs/`。
+## 快速开始
+
+```python
+from pi2py import Agent
+
+# 模型来自 pi 自己的 ~/.pi/agent/models.json；也可以用 provider=... 内联一个 provider
+agent = Agent(model="dianxian-note/dots3-note-prev", instructions="用中文回答。")
+
+result = agent.run("你好")
+print(result.content)
+
+for event in agent.stream("讲个笑话"):   # 流式
+    print(event.delta, end="", flush=True)
+
+agent.print_response("讲个笑话")          # rich 渲染到终端
+```
+
+## 能做什么
+
+| 需求 | 入口 | 文档 |
+| --- | --- | --- |
+| 单次调用、流式事件、结构化输出、多轮会话、超时控制、asyncio | `Agent` / `AsyncAgent` | [Agent 用法](docs/agent.md) |
+| 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](docs/tools-mcp.md) |
+| 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](docs/skills.md) |
+| 把多个 AI 节点与函数节点编成图，执行记录入库、可重跑、可可视化 | `pi2py.harness.Harness` | [Harness](docs/harness.md) |
+| sidecar 如何启动、协议、故障处理 | — | [Sidecar 机制](docs/sidecar.md) |
+
+## 开发
+
+```bash
+uv sync                              # 安装（按 uv.lock 重建 .venv，含 dev 组）
+uv run pytest -q                     # 测试
+uv run ty check                      # 类型检查
+uv run ruff check .                  # lint（配置见 pyproject.toml [tool.ruff]）
+uv sync --group docs                 # 文档工具
+uv run --group docs mkdocs serve     # 本地文档（mkdocs.yml）
+```
