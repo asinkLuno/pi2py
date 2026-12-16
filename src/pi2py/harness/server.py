@@ -21,8 +21,6 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from pi2py.harness.db import StoreError
-
 if TYPE_CHECKING:
     from pi2py.harness.graph import Harness
 
@@ -104,7 +102,7 @@ class HarnessServer:
     def close(self) -> None:
         self._closing.set()
         self._http.shutdown()
-        self._http.server_close()  # joins request threads, so no request outlives the store
+        self._http.server_close()  # joins request threads, so nothing touches the harness after this returns
         self.harness.on_event = self._previous
 
     def __enter__(self) -> tuple[str, queue.Queue[dict[str, Any]]]:
@@ -122,28 +120,22 @@ class HarnessServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 path = urlsplit(self.path).path
-                try:
-                    if path == "/api/events":
-                        self._events()
-                    elif path.startswith("/api/"):
-                        self._json(self._api(path))
-                    else:
-                        self._static(path)
-                except StoreError as e:
-                    self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+                if path == "/api/events":
+                    self._events()
+                elif path.startswith("/api/"):
+                    self._api(path)
+                else:
+                    self._static(path)
 
-            def _api(self, path: str) -> Any:
+            def _api(self, path: str) -> None:
+                """Answer one JSON request; unknown resources are a 404."""
                 h = server.harness
-                parts = path.strip("/").split("/")  # ["api", ...]
                 if path == "/api/graph":
-                    return {"name": h.name, "mermaid": h.render(), "nodes": h.node_ids}
-                if path == "/api/runs":
-                    return [asdict(r) for r in h.runs()]
-                match parts:
-                    case ["api", "runs", run_id, "attempts"] if run_id.isdigit():
-                        h.store.get_run(int(run_id))  # 404 for unknown ids
-                        return [asdict(a) for a in h.attempts(int(run_id))]
-                raise StoreError(f"unknown resource {path!r}")
+                    self._json({"name": h.name, "mermaid": h.render(), "nodes": h.node_ids})
+                elif path == "/api/runs":
+                    self._json([asdict(r) for r in h.runs()])
+                else:
+                    self._json({"error": f"unknown resource {path!r}"}, HTTPStatus.NOT_FOUND)
 
             def _json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
                 body = _dumps(data).encode()

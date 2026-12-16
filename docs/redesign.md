@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    L4["L4 harness：图编排 · 记录 · 重跑 · 血缘 · UI<br/>pi2py.harness"]
+    L4["L4 harness：图编排 · 运行记录 · UI<br/>pi2py.harness"]
     L3["L3 agent：Agent / Reply / 结构化输出<br/>pi2py.agent"]
     L2["L2 model：Provider / ModelRef / ModelRegistry<br/>pi2py.model"]
     L1["L1 transport：PiProcess（asyncio）/ 进程复用<br/>pi2py.transport"]
@@ -70,15 +70,13 @@ await agent.reset()
 - 取消：带外控制帧 `{type:"abort", id?}` 不进命令链；`run_timeout` 由 payload 的 `timeoutSeconds` 在 sidecar 内启动看门狗，超时先 `agent.abort()` 再报错。
 - MCP 连接与 `read_skill` 工具都在 sidecar 内装配；MCP 连接按 server 定义进程内缓存，断开/失败时驱逐以便下次重连。
 
-## 4. 存储（`pi2py.harness.db`）
+## 4. 运行记录（`pi2py.harness.graph`）
 
-SQLite 表：`runs`、`attempts`、`blobs`、`artifacts`。
+记录只在内存里，不接数据库：`Harness._runs` 是 `Run` 列表，`h.run()` 返回同一个对象，`h.runs()` 列出全部。
 
-- `runs`：`id, graph, status, inputs, output, error, parent_run_id, from_node, created_at, finished_at`。
-- `attempts`：每次节点尝试一行，含 `run_id, seq, node_id, status, inputs, state_before, output, error, usage, model, started_at, finished_at, parent_attempt_id`，`UNIQUE(run_id, seq)`。
-- `blobs` 内容寻址：`sha256, media_type, size, content, path`；大产物（默认超过 1 MiB）落盘到 `blob_dir`，`content` 为空、`path` 记文件路径。
-- `artifacts`：`attempt_id, name, sha256`，主键 `(attempt_id, name)`。
-- 重跑不覆盖历史：不带 `from_node` 的原地重试在同一 run 新建 attempt；带 `from_node` 的 rerun 创建子 run，并复制上游尝试为 `status="copied"` 的记录，保留血缘。
+- `Run`：`id, created_at, status(running|completed|failed), output, error, attempts`；`run.start(node_id, inputs, model)` 追加一次尝试，`run.finish(attempt, **changes)` 原地换成完成的记录。
+- `Attempt`（frozen）：`seq, node_id, status(running|completed|error), inputs, model, started_at, output, error, usage, finished_at`；身份是 `(run_id, seq)`，事件和 UI 都用这个键。
+- 每次开始/完成都经 `RunDeps.emit` 发事件：`attempt_started` / `attempt_finished` 是当时的 `asdict(attempt)` 加 `run_id`；`run_finished` 带最终状态。
 
 ## 5. 图编排（`pi2py.harness.graph`）
 
@@ -97,7 +95,6 @@ h = Harness(
 
 @h.step
 def collect(ctx: NodeContext[State]) -> str:
-    ctx.artifact("notes.txt", f"notes on {ctx.state.topic}", media_type="text/plain")
     return "raw notes"
 
 
@@ -117,18 +114,16 @@ result = h.run()
 - 节点只支持函数形态：`@h.step` 装饰 `fn(ctx)`，或 `h.ai(node_id, prompt, ...)`；pydantic-graph 的类节点（`BaseNode` 子类）暂不支持。
 - `h.ai` 默认返回文本，`output=Model` 时返回校验后的 pydantic 实例。prompt 支持 `{state.x}` / `{inputs}` 占位符，也可以是接收 `NodeContext` 的函数。
 - 连线使用 `h.edge_from(...).to(...)`、`h.match(type)`、`h.start_node` / `h.end_node`、`h.node(id)`。
-- `NodeContext`：`state`、`inputs`、`run_id`、`attempt_id`、`usage`、`artifact()`、`emit()`、`ask()`（协程）。`ask` 支持 `model`、`output`、`provider`、`instructions`、`thinking_level`、`skills`、`session`；配置优先级为 调用处 > `[nodes.<id>]` > 全局默认，缺模型时抛 `HarnessError`。
-- `session=True` 按 `(run_id, node_id)` 复用 `Agent`，只在同一个 run 内共享多轮上下文；rerun 产生新 `run_id`，会新建会话。
-- `h.run()` / `h.rerun()` 是协程；`h.rerun()` 原地重试失败节点或从指定节点创建子 run；`h.serve()` 起本地 UI；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
-- 同一 harness 的节点共享一个 sidecar 进程，`await h.aclose()` 关闭该进程与存储。
+- `NodeContext`：`state`、`inputs`、`run_id`、`seq`、`usage`、`emit()`、`ask()`（协程）。`ask` 支持 `model`、`output`、`provider`、`instructions`、`thinking_level`、`skills`、`session`；配置优先级为 调用处 > `[nodes.<id>]` > 全局默认，缺模型时抛 `HarnessError`。
+- `session=True` 按 `(run_id, node_id)` 复用 `Agent`，只在同一个 run 内共享多轮上下文；不同的 run 各自新建会话。
+- `h.run()` 是协程，返回 `Run`；`h.serve()` 起本地 UI；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
+- 同一 harness 的节点共享一个 sidecar 进程，`await h.aclose()` 关闭该进程。
 
 ## 6. 配置（`pi2py.harness.config`）
 
 `HarnessSettings` 使用 pydantic-settings，优先级从高到低：显式构造参数 > `PI2PY_*` 环境变量 > `.env` > 当前目录 `pi2py.toml`。
 
 ```toml
-db_path = "runs.db"
-blob_dir = ".pi2py/blobs"
 model = "provider/model"
 thinking_level = "medium"
 run_timeout = 600
@@ -153,5 +148,5 @@ mcp_servers = []              # 覆盖全局列表；空列表表示不接 MCP
 
 - 工具只支持 MCP server；不支持把普通 Python 函数自动包成 MCP server，也不支持 sidecar 反向调用 Python 函数。
 - 节点只支持函数（`fn(ctx)`），不支持 pydantic-graph `BaseNode` 子类节点。
-- 存储为单机 SQLite；暂不支持分布式 / 多机执行。
-- 流式事件实时转发给 UI，但只把整理后的最终消息作为 `messages` 产物入库，不做 token 级事件表。
+- 运行记录只在内存里，进程结束即消失；暂不支持持久化、分布式 / 多机执行。
+- 流式事件实时转发给 UI（`attempt_messages` 补丁序列），不保存 token 级事件。

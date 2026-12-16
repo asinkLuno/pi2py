@@ -12,14 +12,12 @@ const STATUS = {
   running: { color: 'processing', text: '运行中' },
   completed: { color: 'success', text: '完成' },
   error: { color: 'error', text: '失败' },
-  copied: { color: 'default', text: '沿用' },
 };
 
 const NODE_STYLE = {
   running: 'fill:#1677ff,stroke:#0958d9,color:#fff,stroke-width:3px',
   completed: 'fill:#f6ffed,stroke:#52c41a,color:#135200',
   error: 'fill:#fff2f0,stroke:#ff4d4f,color:#a8071a',
-  copied: 'fill:#fafafa,stroke:#d9d9d9,color:#8c8c8c',
 };
 
 async function getJson(url) {
@@ -120,11 +118,6 @@ const runColumns = [
     render: (s) => <Tag color={STATUS[s]?.color}>{STATUS[s]?.text || s}</Tag>,
   },
   { title: '开始', dataIndex: 'created_at', render: (t) => new Date(t).toLocaleTimeString() },
-  {
-    title: '重跑自',
-    dataIndex: 'from_node',
-    render: (n, r) => (r.parent_run_id ? `#${r.parent_run_id} · ${n}` : '—'),
-  },
 ];
 
 export default function App() {
@@ -134,7 +127,6 @@ export default function App() {
   const [graph, setGraph] = useState(null);
   const [runs, setRuns] = useState([]);
   const [runId, setRunId] = useState(null);
-  const [attempts, setAttempts] = useState([]);
   const [selected, setSelected] = useState(null);
 
   const refresh = useMemo(
@@ -161,13 +153,9 @@ export default function App() {
     addEventListener('hashchange', open);
     return () => removeEventListener('hashchange', open);
   }, []);
-  useEffect(() => {
-    if (runId == null) return;
-    getJson(`/api/runs/${runId}/attempts`).then(setAttempts).catch(() => setAttempts([]));
-  }, [runId, runs]);
-
+  const attempts = runs.find((r) => r.id === runId)?.attempts ?? [];
   const attempt = attempts.findLast((a) => a.node_id === selected) ?? null;
-  const messages = useAttemptMessages(attempt?.id ?? null); // hooks stay before any early return
+  const messages = useAttemptMessages(attempt && `${runId}:${attempt.seq}`); // hooks stay before any early return
   if (!graph) return null;
   if (graph.error)
     return <Alert type="warning" showIcon message="无法连接 harness" description={graph.error} />;

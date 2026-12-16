@@ -3,7 +3,6 @@
 Values come from (highest first) explicit arguments, ``PI2PY_*`` environment
 variables, ``.env`` and ``pi2py.toml`` in the working directory::
 
-    db_path = "runs.db"
     model = "dots3-note-prev"
     provider = "dianxian-note"          # id from providers below, or an inline table
 
@@ -18,7 +17,7 @@ variables, ``.env`` and ``pi2py.toml`` in the working directory::
     api_key = "${DIANXIAN_API_KEY}"
 """
 
-from pathlib import Path
+from pathlib import Path  # noqa: TC003 — pydantic resolves it at runtime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
@@ -27,7 +26,6 @@ from pydantic_settings.sources import TomlConfigSettingsSource
 
 from pi2py.agent import McpServer  # noqa: TC001 — pydantic resolves it at runtime
 from pi2py.config import ThinkingLevel  # noqa: TC001 — pydantic resolves it at runtime
-from pi2py.harness.db import DEFAULT_BLOB_THRESHOLD
 from pi2py.model import ModelRegistry, Provider
 from pi2py.skills import default_skill_dirs
 
@@ -64,9 +62,6 @@ class HarnessSettings(BaseSettings):
         nested_model_default_partial_update=True,
     )
 
-    db_path: Path = Path("pi2py.db")
-    blob_dir: Path | None = None
-    blob_threshold: int = Field(default=DEFAULT_BLOB_THRESHOLD, ge=0)
     model: str | None = None
     provider: Provider | None = None
     providers: dict[str, Provider] = Field(default_factory=dict)

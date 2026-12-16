@@ -1,30 +1,19 @@
-"""Harness: pydantic-graph orchestration with every attempt recorded in SQLite.
+"""Harness: pydantic-graph orchestration with every attempt recorded in memory.
 
 See ``docs/harness.md``; start at :class:`pi2py.harness.graph.Harness`.
 """
 
 from pi2py.harness.config import HarnessSettings, NodeSettings
-from pi2py.harness.db import (
-    ArtifactRecord,
-    AttemptRecord,
-    RunRecord,
-    RunStore,
-    StoreError,
-)
-from pi2py.harness.graph import Harness, HarnessError, NodeContext, RunResult
+from pi2py.harness.graph import Attempt, Harness, HarnessError, NodeContext, Run
 from pi2py.harness.server import HarnessServer
 
 __all__ = (
-    "ArtifactRecord",
-    "AttemptRecord",
+    "Attempt",
     "Harness",
     "HarnessError",
     "HarnessServer",
     "HarnessSettings",
     "NodeContext",
     "NodeSettings",
-    "RunRecord",
-    "RunResult",
-    "RunStore",
-    "StoreError",
+    "Run",
 )

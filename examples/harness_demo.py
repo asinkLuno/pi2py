@@ -1,18 +1,11 @@
-"""Harness demo: a function node and two AI nodes in one graph, recorded to SQLite.
-
-Every node's inputs, state, output, model and usage land in ``harness-demo.db``;
-the second half replays only the last node and shows the lineage.
-"""
+"""Harness demo: a function node and two AI nodes in one graph."""
 
 import asyncio
-from pathlib import Path
 
 from _provider import MODEL, PROVIDER
 from pydantic import BaseModel
 
 from pi2py.harness import Harness, HarnessSettings, NodeContext
-
-DB = Path(__file__).resolve().parent / "harness-demo.db"
 
 
 class State(BaseModel):
@@ -20,14 +13,12 @@ class State(BaseModel):
 
 
 async def main() -> None:
-    settings = HarnessSettings(db_path=DB, provider=PROVIDER)
+    settings = HarnessSettings(provider=PROVIDER)
     async with Harness(state_type=State, output_type=str, name="demo", settings=settings) as h:
 
         @h.step
         def collect(ctx: NodeContext[State]) -> str:
-            facts = f"three facts about {ctx.state.topic}"
-            ctx.artifact("facts.txt", facts, media_type="text/plain")
-            return facts
+            return f"three facts about {ctx.state.topic}"
 
         draft = h.ai(
             "draft", "Write two sentences about {state.topic}, using: {inputs}", model=MODEL
@@ -40,16 +31,10 @@ async def main() -> None:
             h.edge_from(polish).to(h.end_node),
         )
 
-        first = await h.run(state=State(topic="graph databases"))
-        print("run", first.run_id, "->", first.output)
-        for a in h.attempts(first.run_id):
+        run = await h.run(state=State(topic="graph databases"))
+        print("run", run.id, "->", run.output)
+        for a in run.attempts:
             print(f"  #{a.seq} {a.node_id:<8} {a.status:<9} usage={a.usage}")
-
-        # A child run that reuses collect and draft, then redoes polish on the recorded state.
-        second = await h.rerun(first.run_id, from_node="polish", set_model={"polish": MODEL})
-        print("rerun", second.run_id, "->", second.output)
-        for a in h.lineage(second.run_id):
-            print(f"  #{a.seq} {a.node_id:<8} {a.status:<9} run={a.run_id}")
 
 
 if __name__ == "__main__":

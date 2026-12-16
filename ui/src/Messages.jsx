@@ -10,7 +10,7 @@ const { Text, Paragraph } = Typography;
 const listeners = new Set();
 let source = null;
 
-/** attempt id → its tidy messages, rebuilt from the event stream (the server replays its history). */
+/** `${run_id}:${seq}` → that attempt's tidy messages, rebuilt from the event stream (the server replays its history). */
 const logs = new Map();
 
 function connect() {
@@ -26,7 +26,8 @@ function connect() {
       return;
     }
     if (event.type === 'attempt_messages') {
-      logs.set(event.attempt_id, applyPatch(logs.get(event.attempt_id) ?? [], event));
+      const key = `${event.run_id}:${event.seq}`;
+      logs.set(key, applyPatch(logs.get(key) ?? [], event));
     }
     for (const fn of listeners) fn(event);
   };
@@ -70,13 +71,13 @@ export function applyPatch(messages, patch) {
   return messages;
 }
 
-/** The tidy messages of one attempt, kept current while the attempt streams. */
-export function useAttemptMessages(attemptId) {
+/** The tidy messages of one attempt (`${run_id}:${seq}`), kept current while it streams. */
+export function useAttemptMessages(key) {
   const [, redraw] = useReducer((n) => n + 1, 0);
   useEvents((e) => {
-    if (e.type === 'attempt_messages' && e.attempt_id === attemptId) redraw();
+    if (e.type === 'attempt_messages' && `${e.run_id}:${e.seq}` === key) redraw();
   });
-  return logs.get(attemptId) ?? [];
+  return logs.get(key) ?? [];
 }
 
 

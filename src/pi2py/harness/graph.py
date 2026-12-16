@@ -1,17 +1,15 @@
 """Graph orchestration on pydantic-graph: every node is a function node or an AI node,
-every execution is an attempt in the :class:`RunStore`, and any run can be rerun
-from any node.
+and every execution is an attempt.
 
 .. code-block:: python
 
     class State(BaseModel):
         topic: str = ""
 
-    h = Harness(state_type=State, output_type=Report, store="runs.db")
+    h = Harness(state_type=State, output_type=Report)
 
     @h.step
     def collect(ctx) -> str:
-        ctx.artifact("notes.txt", f"notes on {ctx.state.topic}", media_type="text/plain")
         return "raw notes"
 
     draft = h.ai("draft", "Write about {inputs}")
@@ -19,23 +17,25 @@ from any node.
 
     h.add(h.start_node → collect, collect → draft, draft → score, score → h.end_node)
 
-    result = await h.run(State(topic="graphs"))
-    await h.rerun(result.run_id, from_node="draft", set_model={"draft": "other/model"})
+    result = await h.run(state=State(topic="graphs"))
+
+Each run is kept in memory with its attempts (``h.runs()``, ``h.serve()``); the
+harness stores nothing on disk.
 """
 
 import inspect
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic import BaseModel, TypeAdapter
-from pydantic_graph import EndMarker, Graph, GraphBuilder, GraphTaskRequest, Step, StepContext
+from pydantic import BaseModel
+from pydantic_graph import EndMarker, Graph, GraphBuilder, Step, StepContext
 
 from pi2py.agent import Agent, Reply, Usage
 from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings, NodeSettings
-from .db import ArtifactRecord, AttemptRecord, RunRecord, RunStore, dumps, loads
 from .messages import MessageLog
 from .print import HarnessPrinter
 
@@ -46,16 +46,7 @@ if TYPE_CHECKING:
     from pi2py.harness.server import HarnessServer
     from pi2py.model import Provider
 
-__all__ = (
-    "ArtifactRecord",
-    "AttemptRecord",
-    "Harness",
-    "HarnessError",
-    "NodeContext",
-    "RunRecord",
-    "RunResult",
-    "Usage",
-)
+__all__ = ("Attempt", "Harness", "HarnessError", "NodeContext", "Run", "Usage")
 
 type AnyStep = Step[Any, Any, Any, Any]
 type NodeFn = Callable[..., Any]
@@ -63,85 +54,99 @@ type NodeFn = Callable[..., Any]
 type Prompt = str | Callable[["NodeContext[Any, Any]"], str]
 type OutputType = type[BaseModel] | None
 
-_ANY = TypeAdapter(Any)
-_AT = "application/octet-stream"
-
 
 class HarnessError(Exception):
-    """A harness-level problem: unknown node, nothing to rerun, missing model."""
+    """A harness-level problem: unknown node, missing model."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 @dataclass(frozen=True)
-class RunResult:
-    """Outcome of one run: the end node's value plus every attempt it recorded."""
+class Attempt:
+    """One execution of one node."""
 
-    run_id: int
-    output: Any
-    attempts: list[AttemptRecord]
+    seq: int
+    node_id: str
+    status: str
+    inputs: Any
+    model: str | None
+    started_at: str = field(default_factory=_now)
+    output: Any = None
+    error: str | None = None
+    usage: dict[str, Any] | None = None
+    finished_at: str | None = None
+
+
+@dataclass
+class Run:
+    """One execution of the graph: how it ended and every attempt it made."""
+
+    id: int
+    created_at: str = field(default_factory=_now)
+    status: str = "running"
+    output: Any = None
+    error: str | None = None
+    attempts: list[Attempt] = field(default_factory=list)
+
+    def start(self, node_id: str, inputs: Any, model: str | None) -> Attempt:
+        """Open the next attempt of ``node_id``."""
+        attempt = Attempt(
+            seq=len(self.attempts) + 1,
+            node_id=node_id,
+            status="running",
+            inputs=inputs,
+            model=model,
+        )
+        self.attempts.append(attempt)
+        return attempt
+
+    def finish(self, attempt: Attempt, **changes: Any) -> Attempt:
+        """Record how ``attempt`` ended; returns the finished attempt."""
+        done = replace(attempt, finished_at=_now(), **changes)
+        self.attempts[attempt.seq - 1] = done
+        return done
 
 
 @dataclass
 class RunDeps:
     """Run-scoped state shared by every node of one run (pydantic-graph ``deps``)."""
 
-    run_id: int
-    store: RunStore
+    run: Run
     harness: Harness[Any, Any, Any]
-    seq: int = 0
-    model_overrides: dict[str, str] = field(default_factory=dict)
-    retry_of: dict[str, int] = field(default_factory=dict)
-    """node id → the failed attempt an in-place retry starts from."""
-
-    def next_seq(self) -> int:
-        self.seq += 1
-        return self.seq
-
-    def take_retry(self, node_id: str) -> int | None:
-        return self.retry_of.pop(node_id, None)
 
     def emit(self, event: dict[str, Any]) -> None:
         """Tell the harness's listener about something that just got recorded."""
         listener = self.harness.on_event
         if listener is not None:
-            event = {"run_id": self.run_id, **event}
-            listener(event)
+            listener({"run_id": self.run.id, **event})
 
 
 class NodeContext[StateT = Any, InputT = Any]:
-    """What a node receives: ``state``, ``inputs``, and attempt-bound ``ask``/``artifact``."""
-
-    state: StateT
-    inputs: InputT
-    deps: RunDeps
-    node_id: str
-    attempt_id: int
-    usage: Usage
+    """What a node receives: the run's ``state`` and its ``inputs``, plus ``ask``."""
 
     def __init__(
-        self, state: StateT, inputs: InputT, deps: RunDeps, node_id: str, attempt_id: int
+        self, state: StateT, inputs: InputT, deps: RunDeps, node_id: str, seq: int
     ) -> None:
         self.state = state
         self.inputs = inputs
         self.deps = deps
         self.node_id = node_id
-        self.attempt_id = attempt_id
+        self.seq = seq
         self.usage = Usage()
 
     @property
     def run_id(self) -> int:
-        return self.deps.run_id
+        return self.deps.run.id
 
     @property
     def settings(self) -> HarnessSettings:
         return self.deps.harness.settings
 
-    def artifact(self, name: str, content: bytes | str, *, media_type: str = _AT) -> str:
-        """Persist ``content`` under this attempt; the same name replaces the link."""
-        return self.deps.store.save_artifact(self.attempt_id, name, content, media_type=media_type)
-
     def emit(self, event: dict[str, Any]) -> None:
-        """Send a progress event about this attempt to ``harness.on_event`` (and the web UI)."""
-        self.deps.emit({"type": "attempt_event", "node_id": self.node_id, **event})
+        """Send a progress event about this attempt to ``harness.on_event``."""
+        self.deps.emit({"type": "attempt_event", "seq": self.seq, "node_id": self.node_id, **event})
 
     async def ask(
         self,
@@ -156,7 +161,7 @@ class NodeContext[StateT = Any, InputT = Any]:
         session: bool | None = None,
     ) -> Reply:
         cfg = self.settings.node(self.node_id).with_overrides(
-            model=self.deps.model_overrides.get(self.node_id) or model,
+            model=model,
             provider=provider,
             instructions=instructions,
             thinking_level=thinking_level,
@@ -168,15 +173,15 @@ class NodeContext[StateT = Any, InputT = Any]:
                 f"node {self.node_id!r} needs a model: pass model=, set [nodes.{self.node_id}] model,"
                 " or HarnessSettings.model"
             )
-        # session=True keeps one Agent per (run lineage, node) so the node
-        # sees its own earlier turns; otherwise every ask is a fresh agent.
+        # session=True keeps one Agent per (run, node) so the node sees its own
+        # earlier turns; otherwise every ask is a fresh agent.
         key = self.deps.harness._session_key(self.run_id, self.node_id) if cfg.session else None
         agent = await self.deps.harness._agent(cfg, key)
         log = MessageLog()
 
         def patch(ops: list[dict[str, Any]]) -> None:
             for op in ops:
-                self.emit({"type": "attempt_messages", "attempt_id": self.attempt_id, **op})
+                self.deps.emit({"type": "attempt_messages", "seq": self.seq, **op})
 
         # structured output needs prompt(); otherwise stream() so viewers follow along live
         if output is not None:
@@ -192,7 +197,7 @@ class NodeContext[StateT = Any, InputT = Any]:
 
 
 class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
-    """Builds the graph, records every attempt, and replays runs from any node."""
+    """Builds the graph and keeps every run with its attempts in memory."""
 
     def __init__(
         self,
@@ -202,7 +207,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         input_type: type[InputT] | None = None,
         name: str = "graph",
         settings: HarnessSettings | None = None,
-        store: RunStore | str | Path | None = None,
         process: ProcessHandle | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
@@ -212,15 +216,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         self.on_event = on_event
         self.settings = settings or HarnessSettings()
         self.state_type: type[StateT] = state_type or cast("type[StateT]", type(None))
-        self.store = (
-            store
-            if isinstance(store, RunStore)
-            else RunStore(
-                store or self.settings.db_path,
-                blob_dir=self.settings.blob_dir,
-                blob_threshold=self.settings.blob_threshold,
-            )
-        )
         self._builder = GraphBuilder(
             name=name,
             state_type=self.state_type,
@@ -234,6 +229,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         self._process: ProcessHandle | None = process
         self._agents: dict[str, Agent] = {}
         self._registry = self.settings.registry()
+        self._runs: list[Run] = []
 
     # -- defining nodes --------------------------------------------------------
 
@@ -266,8 +262,8 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
         ``output`` unset → the reply text; a pydantic model → its validated instance.
         A string ``prompt`` is formatted with ``{state}`` / ``{inputs}``; a callable
-        receives the :class:`NodeContext`. ``session=True`` keeps a multi-turn
-        conversation for this node across runs with the same ``run_id`` lineage.
+        receives the :class:`NodeContext`. ``session=True`` keeps one conversation
+        for this node across the ``ask`` calls of a run.
         """
 
         async def node(ctx: NodeContext[StateT, InputT]) -> Any:
@@ -310,57 +306,22 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     ) -> Callable[[StepContext[Any, RunDeps, Any]], Any]:
         async def inner(ctx: StepContext[Any, RunDeps, Any]) -> Any:
             deps = ctx.deps
-            state_before = (
-                ctx.state.model_dump(mode="json") if isinstance(ctx.state, BaseModel) else None
-            )
-            attempt_id = deps.store.start_attempt(
-                deps.run_id,
-                seq=deps.next_seq(),
-                node_id=node_id,
-                inputs=ctx.inputs,
-                state_before=state_before,
-                model=deps.model_overrides.get(node_id, model),
-                parent_attempt_id=deps.take_retry(node_id),
-            )
-            deps.emit(
-                {
-                    "type": "attempt_started",
-                    "attempt_id": attempt_id,
-                    "seq": deps.seq,
-                    "node_id": node_id,
-                    "inputs": ctx.inputs,
-                }
-            )
-            node_ctx = NodeContext(ctx.state, ctx.inputs, deps, node_id, attempt_id)
+            attempt = deps.run.start(node_id, ctx.inputs, model)
+            deps.emit({"type": "attempt_started", **asdict(attempt)})
+            node_ctx = NodeContext(ctx.state, ctx.inputs, deps, node_id, attempt.seq)
             try:
                 out = fn(node_ctx)
                 if inspect.isawaitable(out):
                     out = await out
             except BaseException as e:
                 error = f"{type(e).__name__}: {e}"
-                deps.store.finish_attempt(attempt_id, status="error", error=error)
-                deps.emit(
-                    {
-                        "type": "attempt_finished",
-                        "attempt_id": attempt_id,
-                        "node_id": node_id,
-                        "status": "error",
-                        "error": error,
-                    }
-                )
+                failed = deps.run.finish(attempt, status="error", error=error)
+                deps.emit({"type": "attempt_finished", **asdict(failed)})
                 raise
-            usage = node_ctx.usage.as_dict()
-            deps.store.finish_attempt(attempt_id, status="completed", output=out, usage=usage)
-            deps.emit(
-                {
-                    "type": "attempt_finished",
-                    "attempt_id": attempt_id,
-                    "node_id": node_id,
-                    "status": "completed",
-                    "output": out,
-                    "usage": usage,
-                }
+            done = deps.run.finish(
+                attempt, status="completed", output=out, usage=node_ctx.usage.as_dict()
             )
+            deps.emit({"type": "attempt_finished", **asdict(done)})
             return out
 
         return inner
@@ -419,126 +380,41 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     async def run(
         self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
-    ) -> RunResult:
-        """Execute the graph once and record every node as an attempt.
+    ) -> Run:
+        """Execute the graph once; the returned :class:`Run` holds every attempt.
 
         ``verbose=True`` prints every node's progress to the terminal as it runs.
         """
-        run_id = self.store.create_run(self.name, inputs)
-        return await self._execute(run_id, state, inputs, first=None, verbose=verbose)
-
-    async def rerun(
-        self,
-        run_id: int,
-        *,
-        from_node: str | None = None,
-        patch_state: Mapping[str, Any] | None = None,
-        patch_inputs: Any = None,
-        set_model: Mapping[str, str] | None = None,
-        verbose: bool = False,
-    ) -> RunResult:
-        """Rerun a recorded run, in place or as a child run.
-
-        Without ``from_node``: the node whose last attempt failed is retried as a
-        new attempt of the *same* run, then the graph continues from it.
-        With ``from_node``: a child run is created (``parent_run_id`` set), the
-        nodes before ``from_node`` are copied — not recomputed — and the graph
-        continues from ``from_node`` with its recorded inputs and state snapshot.
-        ``patch_state`` / ``patch_inputs`` replace those recorded values;
-        ``set_model`` maps node ids to a model for the rest of this run.
-        """
-        attempts = self.store.list_attempts(run_id)
-        target = _rerun_target(run_id, attempts, from_node)
-        state = _patched_state(self.state_type, target.state_before, patch_state)
-        inputs = target.inputs if patch_inputs is None else dumps(patch_inputs)
-        if from_node is None:
-            new_run = run_id
-            self.store.mark_running(run_id)
-            seq = attempts[-1].seq + 1
-        else:
-            new_run = self.store.create_run(
-                self.name,
-                loads(self.store.get_run(run_id).inputs),
-                parent_run_id=run_id,
-                from_node=from_node,
-            )
-            for a in attempts:
-                if a.seq < target.seq:
-                    self.store.copy_attempt(a.id, new_run, seq=a.seq)
-            seq = target.seq
-        request = GraphTaskRequest(
-            node_id=cast("Any", target.node_id), inputs=loads(inputs), fork_stack=()
-        )
-        deps = RunDeps(
-            new_run,
-            self.store,
-            self,
-            seq=seq - 1,
-            model_overrides=dict(set_model or {}),
-            retry_of={target.node_id: target.id} if from_node is None else {},
-        )
-        return await self._execute(
-            new_run, state, None, first=[request], deps=deps, verbose=verbose
-        )
-
-    async def _execute(
-        self,
-        run_id: int,
-        state: StateT | None,
-        inputs: InputT | None,
-        *,
-        first: Any,
-        deps: RunDeps | None = None,
-        verbose: bool = False,
-    ) -> RunResult:
-        deps = deps or RunDeps(run_id, self.store, self)
+        run = Run(id=len(self._runs) + 1)
+        self._runs.append(run)
+        deps = RunDeps(run, self)
         with HarnessPrinter(self).installed(verbose):
             try:
                 async with self.build().iter(
                     state=state, deps=deps, inputs=cast("InputT", inputs)
                 ) as graph_run:
-                    batch = await graph_run.next(first)
+                    batch = await graph_run.next()
                     while not isinstance(batch, EndMarker):
                         batch = await graph_run.next()
-                    output = batch.value
+                run.status, run.output = "completed", batch.value
+                deps.emit({"type": "run_finished", "status": "completed", "output": run.output})
             except BaseException as e:
-                error = f"{type(e).__name__}: {e}"
-                self.store.finish_run(run_id, status="failed", error=error)
-                deps.emit({"type": "run_finished", "status": "failed", "error": error})
+                run.status, run.error = "failed", f"{type(e).__name__}: {e}"
+                deps.emit({"type": "run_finished", "status": "failed", "error": run.error})
                 raise
-            self.store.finish_run(run_id, status="completed", output=output)
-            deps.emit({"type": "run_finished", "status": "completed", "output": output})
-        return RunResult(run_id, output, self.store.list_attempts(run_id))
+        return run
 
-    # -- querying --------------------------------------------------------------
-
-    def attempts(self, run_id: int) -> list[AttemptRecord]:
-        return self.store.list_attempts(run_id)
-
-    def lineage(self, run_id: int) -> list[AttemptRecord]:
-        """Each node's result and the original attempt it came from (copies resolved)."""
-        return self.store.lineage(run_id)
-
-    def runs(self) -> list[RunRecord]:
-        return self.store.list_runs(graph=self.name)
-
-    def artifacts(self, run_id: int) -> list[ArtifactRecord]:
-        return self.store.artifacts(run_id)
-
-    def read(self, artifact: ArtifactRecord) -> bytes:
-        return self.store.read_blob(artifact.sha256)
+    def runs(self) -> list[Run]:
+        """Every run of this harness so far, oldest first."""
+        return list(self._runs)
 
     async def aclose(self) -> None:
-        """Close the sidecar process if one was started, then the store."""
+        """Close the sidecar process if one was started."""
         if self._process is None:
-            self.store.close()
             return
         process, self._process = self._process, None
         self._agents.clear()  # they hold that process
-        try:
-            await process.close()
-        finally:
-            self.store.close()
+        await process.close()
 
     async def __aenter__(self) -> Harness[StateT, OutputT, InputT]:
         return self
@@ -574,28 +450,3 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     @staticmethod
     def _session_key(run_id: int, node_id: str) -> str:
         return f"{run_id}:{node_id}"
-
-
-def _rerun_target(
-    run_id: int, attempts: Sequence[AttemptRecord], from_node: str | None
-) -> AttemptRecord:
-    if from_node is None:
-        failed = [a for a in attempts if a.status == "error"]
-        if not failed:
-            raise HarnessError(f"run {run_id} has no failed attempt; pass from_node")
-        return failed[-1]
-    found = [a for a in attempts if a.node_id == from_node]
-    if not found:
-        raise HarnessError(f"run {run_id} has no attempt for node {from_node!r}")
-    return found[-1]
-
-
-def _patched_state(
-    state_type: type[Any], recorded: str | None, patch: Mapping[str, Any] | None
-) -> Any:
-    data = loads(recorded)
-    if data is None:
-        return None
-    if patch:
-        data = {**data, **patch}
-    return state_type.model_validate(data) if state_type is not type(None) else data
