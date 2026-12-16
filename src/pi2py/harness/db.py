@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 __all__ = (
     "ArtifactRecord",
@@ -27,6 +27,14 @@ __all__ = (
 )
 
 DEFAULT_BLOB_THRESHOLD = 1 << 20  # 1 MiB
+RunStatus = Literal["running", "completed", "failed"]
+AttemptStatus = Literal["running", "completed", "error", "copied"]
+
+_ARTIFACT_SELECT = (
+    "SELECT a.attempt_id, t.run_id, t.node_id, a.name, a.sha256, b.media_type, b.size"
+    " FROM artifacts a JOIN attempts t ON t.id = a.attempt_id"
+    " JOIN blobs b ON b.sha256 = a.sha256"
+)
 
 
 class StoreError(Exception):
@@ -39,6 +47,11 @@ class _Locked:
     def __init__(self, db: sqlite3.Connection) -> None:
         self._db = db
         self._lock = threading.RLock()
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Hold this to keep other threads off the connection, e.g. for a transaction."""
+        return self._lock
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("_db", "_lock"):
@@ -62,7 +75,7 @@ class _Locked:
 class RunRecord:
     id: int
     graph: str
-    status: str
+    status: RunStatus
     inputs: str
     output: str | None
     error: str | None
@@ -82,7 +95,7 @@ class AttemptRecord:
     run_id: int
     seq: int
     node_id: str
-    status: str
+    status: AttemptStatus
     inputs: str
     state_before: str
     output: str | None
@@ -201,7 +214,6 @@ class RunStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)
-        self._depth = 0
 
     # -- lifecycle --------------------------------------------------------------
 
@@ -216,21 +228,20 @@ class RunStore:
 
     @contextmanager
     def _tx(self) -> Generator[None]:
-        """A write transaction (re-entrant): a crash mid-node leaves the store consistent."""
-        self._depth += 1
-        try:
-            if self._depth == 1:
-                self._db.execute("BEGIN")
-            yield
-        except BaseException:
-            if self._depth == 1:
+        """A write transaction: re-entrant within a thread, and other threads
+        wait for it to end (one connection, one lock) — a crash mid-node leaves
+        the store consistent."""
+        with self._db.lock:
+            if self._db.in_transaction:
+                yield
+                return
+            self._db.execute("BEGIN")
+            try:
+                yield
+            except BaseException:
                 self._db.execute("ROLLBACK")
-            raise
-        else:
-            if self._depth == 1:
-                self._db.execute("COMMIT")
-        finally:
-            self._depth -= 1
+                raise
+            self._db.execute("COMMIT")
 
     # -- runs -------------------------------------------------------------------
 
@@ -251,7 +262,7 @@ class RunStore:
         return cur.lastrowid
 
     def finish_run(
-        self, run_id: int, *, status: str, output: Any = None, error: str | None = None
+        self, run_id: int, *, status: RunStatus, output: Any = None, error: str | None = None
     ) -> None:
         with self._tx():
             cur = self._db.execute(
@@ -315,7 +326,7 @@ class RunStore:
         self,
         attempt_id: int,
         *,
-        status: str,
+        status: AttemptStatus,
         output: Any = None,
         error: str | None = None,
         usage: Any = None,
@@ -393,22 +404,26 @@ class RunStore:
     ) -> str:
         data = content.encode("utf-8") if isinstance(content, str) else content
         sha = hashlib.sha256(data).hexdigest()
+        # blobs are content-addressed, so a file left behind by a rolled-back
+        # transaction is never wrong — write it outside the transaction
+        path = None
+        if len(data) >= self.blob_threshold:
+            path = self.blob_dir / sha
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
         with self._tx():
-            row = self._db.execute("SELECT 1 FROM blobs WHERE sha256 = ?", (sha,)).fetchone()
-            if row is None:
-                if len(data) >= self.blob_threshold:
-                    path = self.blob_dir / sha
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                    self._db.execute(
-                        "INSERT INTO blobs (sha256, media_type, size, path) VALUES (?, ?, ?, ?)",
-                        (sha, media_type, len(data), str(path)),
-                    )
-                else:
-                    self._db.execute(
-                        "INSERT INTO blobs (sha256, media_type, size, content) VALUES (?, ?, ?, ?)",
-                        (sha, media_type, len(data), data),
-                    )
+            if self._db.execute("SELECT 1 FROM blobs WHERE sha256 = ?", (sha,)).fetchone() is None:
+                self._db.execute(
+                    "INSERT INTO blobs (sha256, media_type, size, path, content) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        sha,
+                        media_type,
+                        len(data),
+                        str(path) if path else None,
+                        None if path else data,
+                    ),
+                )
             self._db.execute(
                 "INSERT OR REPLACE INTO artifacts (attempt_id, name, sha256) VALUES (?, ?, ?)",
                 (attempt_id, name, sha),
@@ -417,19 +432,13 @@ class RunStore:
 
     def artifacts(self, run_id: int) -> list[ArtifactRecord]:
         rows = self._db.execute(
-            "SELECT a.attempt_id, t.run_id, t.node_id, a.name, a.sha256, b.media_type, b.size"
-            " FROM artifacts a JOIN attempts t ON t.id = a.attempt_id"
-            " JOIN blobs b ON b.sha256 = a.sha256 WHERE t.run_id = ? ORDER BY a.attempt_id, a.name",
-            (run_id,),
+            _ARTIFACT_SELECT + " WHERE t.run_id = ? ORDER BY a.attempt_id, a.name", (run_id,)
         ).fetchall()
         return [ArtifactRecord(**r) for r in rows]
 
     def artifact_named(self, attempt_id: int, name: str) -> ArtifactRecord | None:
         row = self._db.execute(
-            "SELECT a.attempt_id, t.run_id, t.node_id, a.name, a.sha256, b.media_type, b.size"
-            " FROM artifacts a JOIN attempts t ON t.id = a.attempt_id"
-            " JOIN blobs b ON b.sha256 = a.sha256 WHERE a.attempt_id = ? AND a.name = ?",
-            (attempt_id, name),
+            _ARTIFACT_SELECT + " WHERE a.attempt_id = ? AND a.name = ?", (attempt_id, name)
         ).fetchone()
         return ArtifactRecord(**row) if row is not None else None
 

@@ -111,11 +111,12 @@ tool_prefix = "browser"
 
 ## 重跑
 
-````python
 ```python
-first = await h.run()
-if first.status == "failed":
-    await h.rerun(first.run_id)  # 原地重试失败的节点，上游不重跑
+try:
+    first = await h.run()
+except Exception:  # 节点的异常原样冒泡，run 已记为 failed
+    first = h.runs()[0]
+    await h.rerun(first.id)  # 原地重试失败的节点，上游不重跑
 again = await h.rerun(
     first.run_id,
     from_node="polish",

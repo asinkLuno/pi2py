@@ -32,10 +32,10 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, TypeAdapter
 from pydantic_graph import EndMarker, Graph, GraphBuilder, GraphTaskRequest, Step, StepContext
 
-from pi2py.agent import Agent, McpServer, Reply
+from pi2py.agent import Agent, Reply, Usage
 from pi2py.transport import PiProcess, ProcessHandle
 
-from .config import HarnessSettings
+from .config import HarnessSettings, NodeSettings
 from .db import ArtifactRecord, AttemptRecord, RunRecord, RunStore, dumps, loads
 from .messages import MESSAGES_ARTIFACT, MessageLog
 from .print import HarnessPrinter
@@ -77,31 +77,8 @@ class RunResult:
     """Outcome of one run: the end node's value plus every attempt it recorded."""
 
     run_id: int
-    status: str
     output: Any
     attempts: list[AttemptRecord]
-
-
-@dataclass
-class Usage:
-    """Token counters summed over every AI call of one attempt."""
-
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cost: float = 0.0
-
-    def add(self, usage: Any) -> None:
-        if usage is not None:
-            self.input_tokens += int(usage.input_tokens)
-            self.output_tokens += int(usage.output_tokens)
-            self.cost += float(usage.cost)
-
-    def as_dict(self) -> dict[str, float]:
-        return {
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cost": self.cost,
-        }
 
 
 @dataclass
@@ -179,32 +156,23 @@ class NodeContext[StateT = Any, InputT = Any]:
         skills: Sequence[str | Path] | None = None,
         session: bool | None = None,
     ) -> Reply:
-        cfg = self.settings.node(self.node_id)
-        model = self.deps.model_overrides.get(
-            self.node_id, model or cfg.model or self.settings.model
+        cfg = self.settings.node(self.node_id).with_overrides(
+            model=self.deps.model_overrides.get(self.node_id) or model,
+            provider=provider,
+            instructions=instructions,
+            thinking_level=thinking_level,
+            skills=skills,
+            session=session,
         )
-        if model is None:
+        if cfg.model is None:
             raise HarnessError(
                 f"node {self.node_id!r} needs a model: pass model=, set [nodes.{self.node_id}] model,"
                 " or HarnessSettings.model"
             )
         # session=True keeps one Agent per (run lineage, node) so the node
         # sees its own earlier turns; otherwise every ask is a fresh agent.
-        key = (
-            self.deps.harness._session_key(self.run_id, self.node_id)
-            if (session if session is not None else cfg.session)
-            else None
-        )
-        agent = await self.deps.harness._agent(
-            model,
-            provider if provider is not None else cfg.provider,
-            instructions if instructions is not None else cfg.instructions,
-            skills if skills is not None else cfg.skills,
-            thinking_level or cfg.thinking_level or self.settings.thinking_level,
-            cfg.run_timeout or self.settings.run_timeout,
-            cfg.mcp_servers if cfg.mcp_servers is not None else self.settings.mcp_servers,
-            key,
-        )
+        key = self.deps.harness._session_key(self.run_id, self.node_id) if cfg.session else None
+        agent = await self.deps.harness._agent(cfg, key)
         log = MessageLog()
 
         def patch(ops: list[dict[str, Any]]) -> None:
@@ -220,7 +188,7 @@ class NodeContext[StateT = Any, InputT = Any]:
             async for event in stream:
                 patch(log.feed(event))
             result = stream.output
-        self.usage.add(result.usage)
+        self.usage = self.usage + result.usage
         self.artifact("response", result.content, media_type="text/markdown")
         self.deps.store.save_artifact(
             self.attempt_id, MESSAGES_ARTIFACT, dumps(log.messages), media_type="application/json"
@@ -270,6 +238,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         self._graph: Graph[Any, Any, Any, Any] | None = None
         self._process: ProcessHandle | None = process
         self._agents: dict[str, Agent] = {}
+        self._registry = self.settings.registry()
 
     # -- defining nodes --------------------------------------------------------
 
@@ -544,7 +513,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 raise
             self.store.finish_run(run_id, status="completed", output=output)
             deps.emit({"type": "run_finished", "status": "completed", "output": output})
-        return RunResult(run_id, "completed", output, self.store.list_attempts(run_id))
+        return RunResult(run_id, output, self.store.list_attempts(run_id))
 
     # -- querying --------------------------------------------------------------
 
@@ -589,17 +558,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     # -- internals -------------------------------------------------------------
 
-    async def _agent(
-        self,
-        model: str,
-        provider: Provider | None,
-        instructions: str | Sequence[str] | None,
-        skills: Sequence[str | Path],
-        thinking_level: ThinkingLevel | None,
-        run_timeout: float | None,
-        mcp_servers: Sequence[McpServer],
-        session_key: str | None,
-    ) -> Agent:
+    async def _agent(self, options: NodeSettings, session_key: str | None) -> Agent:
         """The agent for one node call; a session key hands back the agent
         that already holds that conversation."""
         if session_key is not None and session_key in self._agents:
@@ -608,16 +567,19 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             self._process = PiProcess()
             await self._process.start()
         agent = Agent(
-            model=model,
-            provider=provider or self.settings.provider,
-            registry=self.settings.registry(),
-            instructions=instructions,
-            skills=list(skills) or None,
-            thinking_level=thinking_level,
-            run_timeout=run_timeout,
+            model=cast("str", options.model),
+            provider=options.provider,
+            registry=self._registry,
+            instructions=options.instructions,
+            skills=list(options.skills) or None,
+            thinking_level=options.thinking_level,
+            run_timeout=options.run_timeout,
             process=self._process,
-            mcp_servers=mcp_servers,
+            mcp_servers=options.mcp_servers or [],
         )
+        if session_key is not None:
+            self._agents[session_key] = agent
+        return agent
         if session_key is not None:
             self._agents[session_key] = agent
         return agent

@@ -17,6 +17,41 @@ if TYPE_CHECKING:
     from pi2py.agent import AgentEvent
 
 
+class LiveRegion:
+    """A transient rich `Live` region following a streaming renderable.
+
+    Nothing is shown on a non-terminal console, and whatever was shown
+    vanishes on :meth:`stop` — the caller prints the finished message.
+    """
+
+    def __init__(self, console: Console) -> None:
+        self._console = console
+        self._live: Live | None = None
+
+    def update(self, renderable: RenderableType) -> None:
+        """Show `renderable`, replacing whatever the region showed before."""
+        if not self._console.is_terminal:
+            return
+        if self._live is None:
+            # transient: lines that already scrolled off-screen cannot be
+            # erased and remain in the scrollback — the final render is clean
+            self._live = Live(
+                renderable,
+                console=self._console,
+                refresh_per_second=10,
+                vertical_overflow="visible",
+                transient=True,
+            )
+            self._live.start()
+        else:
+            self._live.update(renderable)
+
+    def stop(self) -> None:
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+
+
 class RunPrinter:
     """Render a stream of :class:`~pi2py.agent.AgentEvent` to a terminal.
 
@@ -30,7 +65,7 @@ class RunPrinter:
     def __init__(self, *, console: Console | None = None, markdown: bool = True) -> None:
         self._console = console if console is not None else Console()
         self._markdown = markdown
-        self._live: Live | None = None
+        self._region = LiveRegion(self._console)
         self._thinking = ""
         self._text = ""
 
@@ -42,9 +77,7 @@ class RunPrinter:
 
     def close(self) -> None:
         """Stop any active Rich Live region without printing an incomplete turn."""
-        if self._live is not None:
-            self._live.stop()
-            self._live = None
+        self._region.stop()
         self._thinking, self._text = "", ""
 
     def handle(self, event: AgentEvent) -> None:
@@ -73,27 +106,10 @@ class RunPrinter:
         return Markdown(self._text) if self._markdown else Text(self._text)
 
     def _refresh(self) -> None:
-        if not self._console.is_terminal:
-            return
-        if self._live is None:
-            # transient: thinking vanishes when the message completes; lines
-            # that already scrolled off-screen cannot be erased and remain in
-            # the scrollback — the final render below is always clean.
-            self._live = Live(
-                self._renderable(),
-                console=self._console,
-                refresh_per_second=10,
-                vertical_overflow="visible",
-                transient=True,
-            )
-            self._live.start()
-        else:
-            self._live.update(self._renderable())
+        self._region.update(self._renderable())
 
     def _finish(self) -> None:
-        if self._live is not None:
-            self._live.stop()
-            self._live = None
+        self._region.stop()
         if self._text.strip():
             self._console.print(self._styled_text())
         elif self._thinking.strip():

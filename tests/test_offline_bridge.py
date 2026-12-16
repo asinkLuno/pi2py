@@ -270,7 +270,7 @@ def test_usage_sums_messages_and_skips_non_numeric() -> None:
     assert usage.output_tokens == 12
     assert usage.total_tokens == 42
     assert usage.cost == 1.0
-    assert Reply("x").usage is None
+    assert Reply("x").usage == Usage()
 
 
 async def test_audit_log_sanitizes_name_and_avoids_overwrite(

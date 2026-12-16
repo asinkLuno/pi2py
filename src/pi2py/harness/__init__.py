@@ -11,7 +11,7 @@ from pi2py.harness.db import (
     RunStore,
     StoreError,
 )
-from pi2py.harness.graph import Harness, HarnessError, NodeContext, RunResult, Usage
+from pi2py.harness.graph import Harness, HarnessError, NodeContext, RunResult
 from pi2py.harness.server import HarnessServer
 
 __all__ = (
@@ -27,5 +27,4 @@ __all__ = (
     "RunResult",
     "RunStore",
     "StoreError",
-    "Usage",
 )

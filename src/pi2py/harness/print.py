@@ -11,12 +11,15 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from rich.console import Console, RenderableType
-from rich.live import Live
 from rich.markdown import Markdown
 from rich.text import Text
 
+from pi2py.render import LiveRegion
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from pi2py.harness.graph import Harness
 
 _PREVIEW = 80
 
@@ -30,10 +33,10 @@ def _preview(value: Any) -> str:
 class HarnessPrinter:
     """Prints harness events to a rich :class:`Console`."""
 
-    def __init__(self, harness: Any, *, console: Console | None = None) -> None:
+    def __init__(self, harness: Harness, *, console: Console | None = None) -> None:
         self.harness = harness
         self.console = console if console is not None else Console()
-        self._live: Live | None = None
+        self._region = LiveRegion(self.console)
         self._streaming = ""
         self._previous: Any = None
 
@@ -129,21 +132,8 @@ class HarnessPrinter:
         )
 
     def _refresh(self, field: str) -> None:
-        if not self.console.is_terminal:
-            return
-        if self._live is None:
-            self._live = Live(
-                None,
-                console=self.console,
-                refresh_per_second=10,
-                vertical_overflow="visible",
-                transient=True,
-            )
-            self._live.start()
-        self._live.update(self._renderable(field))
+        self._region.update(self._renderable(field))
 
     def _stop_live(self) -> None:
-        if self._live is not None:
-            self._live.stop()
-            self._live = None
+        self._region.stop()
         self._streaming = ""

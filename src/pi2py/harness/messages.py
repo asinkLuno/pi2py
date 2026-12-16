@@ -122,8 +122,8 @@ class MessageLog:
     def _put(
         self, message: dict[str, Any], ops: list[dict[str, Any]] | None = None
     ) -> list[dict[str, Any]]:
-        ops = [] if ops is None else ops
         """Append, or replace the tool result already recorded for the same call."""
+        ops = [] if ops is None else ops
         index = len(self.messages)
         if message["role"] == "toolResult":
             for i, existing in enumerate(self.messages):

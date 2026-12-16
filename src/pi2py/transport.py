@@ -150,8 +150,8 @@ class PiProcess:
         """Spawn the sidecar and wait for its ``ready`` record."""
         if self._proc is not None:
             raise PiProcessError("PiProcess already started")
-        node = self._node_path or find_node()
-        sidecar_dir = self._sidecar_dir or ensure_sidecar()
+        node = self._node_path or await asyncio.to_thread(find_node)
+        sidecar_dir = self._sidecar_dir or await asyncio.to_thread(ensure_sidecar)
         script = sidecar_dir / "sidecar.mjs"
         if not script.is_file():
             raise PiProcessError(f"sidecar script not found: {script}")
@@ -182,21 +182,17 @@ class PiProcess:
         try:
             await asyncio.wait_for(self._started.wait(), self._startup_timeout)
         except TimeoutError:
-            self.kill_hard()
+            await self.close()
             raise PiProcessError(
                 f"sidecar did not report ready within {self._startup_timeout}s\n{self.stderr_tail}"
             ) from None
-        if self._fatal is not None:
-            self.kill_hard()
-            raise PiProcessError(f"sidecar failed to start: {self._fatal}")
-        if self._dead:
-            self.kill_hard()
-            raise PiProcessError(f"sidecar failed to start: {self._death_message()}")
-        if self._protocol != _PROTOCOL:
-            self.kill_hard()
-            raise PiProcessError(
-                f"sidecar protocol mismatch: got {self._protocol}, expected {_PROTOCOL}"
-            )
+        failure = self._fatal or (self._death_message() if self._dead else None)
+        if failure is None:
+            if self._protocol == _PROTOCOL:
+                return
+            failure = f"protocol mismatch: got {self._protocol}, expected {_PROTOCOL}"
+        await self.close()
+        raise PiProcessError(f"sidecar failed to start: {failure}")
 
     async def request(
         self,
@@ -279,7 +275,9 @@ class PiProcess:
         _LIVE.discard(self)
 
     def kill_hard(self) -> None:
-        """Synchronously kill the sidecar and drop tasks (emergency path)."""
+        """Synchronously kill the sidecar (emergency path, e.g. at interpreter
+        exit). Unlike :meth:`close` it cannot wait for the sidecar or drain
+        its reader tasks."""
         proc = self._proc
         if proc is None:
             return
@@ -287,9 +285,10 @@ class PiProcess:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
         for task in (self._reader_task, self._stderr_task):
-            if task is not None:
-                with contextlib.suppress(RuntimeError):  # a closed loop cannot cancel
-                    task.cancel()
+            # a task on a closed loop can never run again; cancelling it would
+            # only leave it half-cancelled
+            if task is not None and not task.get_loop().is_closed():
+                task.cancel()
         self._proc = None
         _LIVE.discard(self)
 
@@ -314,9 +313,8 @@ class PiProcess:
             proc.stdin.write(data)
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise PiProcessError(self._death_message()) from exc
-        # tapped synchronously: called from the loop thread (request/close),
-        # so a slow callback only delays its own caller, like the tx tap
-        # outside the write lock.
+        # tapped synchronously from the loop thread (request/close), so a
+        # slow callback only delays its own caller
         self._tap("tx", record)
 
     async def _reader_loop(self, proc: asyncio.subprocess.Process) -> None:
@@ -460,6 +458,8 @@ def _detach(result: object) -> None:
 
 
 def _log_task_failure(task: asyncio.Future) -> None:
+    if task.cancelled():
+        return
     exc = task.exception()
     if exc is not None:
         print(f"pi2py: async on_event/on_record failed: {exc!r}", file=sys.stderr)

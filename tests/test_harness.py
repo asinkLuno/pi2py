@@ -105,7 +105,6 @@ async def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]
 
     result = await h.run(None, state=State(topic="graphs"))
 
-    assert result.status == "completed"
     assert result.output == Score(total=9)
     assert "mcpServers" not in proc.requests[0]  # nothing configured, nothing sent
     assert calls == ["collect"]
@@ -113,7 +112,8 @@ async def test_run_records_every_node_as_an_attempt(h: Harness[State, str, None]
     assert [a.node_id for a in attempts] == ["collect", "draft", "score"]
     assert [a.status for a in attempts] == ["completed"] * 3
     assert [a.model for a in attempts] == [None, "prov/m", "prov/m"]
-    assert attempts[1].usage == '{"input_tokens": 10, "output_tokens": 5, "cost": 0.25}'
+    usage = json.loads(attempts[1].usage or "{}")
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cost"]) == (10, 5, 0.25)
     assert attempts[0].state_before == '{"topic": "graphs", "seen": 0}'
 
     assert proc.requests[0]["input"] == "Write about raw notes (graphs)"
@@ -490,7 +490,7 @@ async def test_mcp_servers_reach_the_agent_and_a_node_replaces_them(tmp_path: Pa
     h.add(h.edge_from(h.start_node).to(plain), h.edge_from(plain).to(browse))
     h.add(h.edge_from(browse).to(h.end_node))
 
-    assert (await h.run("x")).status == "completed"
+    await h.run("x")
 
     default, own = (r["mcpServers"] for r in proc.requests)
     assert default == [shared.payload()]

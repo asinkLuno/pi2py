@@ -27,12 +27,11 @@ from pydantic_settings.sources import TomlConfigSettingsSource
 
 from pi2py.agent import McpServer  # noqa: TC001 — pydantic resolves it at runtime
 from pi2py.config import ThinkingLevel  # noqa: TC001 — pydantic resolves it at runtime
+from pi2py.harness.db import DEFAULT_BLOB_THRESHOLD
 from pi2py.model import ModelRegistry, Provider
 from pi2py.skills import default_skill_dirs
 
 __all__ = ("HarnessSettings", "NodeSettings")
-
-DEFAULT_BLOB_THRESHOLD = 1 << 20
 
 
 class NodeSettings(BaseModel):
@@ -46,6 +45,14 @@ class NodeSettings(BaseModel):
     run_timeout: float | None = Field(default=None, gt=0)
     session: bool = False
     mcp_servers: list[McpServer] | None = None
+
+    def with_overrides(self, **overrides: Any) -> NodeSettings:
+        """A copy where each given, non-``None`` override replaces the field."""
+        return self.model_copy(update={k: v for k, v in overrides.items() if v is not None})
+
+    def filled_from(self, defaults: NodeSettings) -> NodeSettings:
+        """These settings with every field they leave unset taken from `defaults`."""
+        return defaults.with_overrides(**vars(self))
 
 
 class HarnessSettings(BaseSettings):
@@ -99,7 +106,16 @@ class HarnessSettings(BaseSettings):
         )
 
     def node(self, node_id: str) -> NodeSettings:
-        return self.nodes.get(node_id, NodeSettings())
+        """The node's settings with every field it leaves unset filled from the harness defaults."""
+        defaults = NodeSettings(
+            model=self.model,
+            provider=self.provider,
+            thinking_level=self.thinking_level,
+            run_timeout=self.run_timeout,
+            skills=self.skills,
+            mcp_servers=self.mcp_servers,
+        )
+        return self.nodes.get(node_id, NodeSettings()).filled_from(defaults)
 
     def registry(self) -> ModelRegistry | None:
         return ModelRegistry(self.providers) if self.providers else None

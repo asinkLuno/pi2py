@@ -135,7 +135,7 @@ class Reply:
     """The assistant's answer to one :meth:`Agent.prompt`."""
 
     content: str
-    usage: Usage | None = None
+    usage: Usage = field(default_factory=Usage)
     messages: list[dict] = field(default_factory=list)
     """The whole conversation after this turn — the same list as ``agent.messages``."""
     new_messages: list[dict] = field(default_factory=list)
@@ -596,9 +596,7 @@ def _resolve_model(
 
 def _merged(attempts: list[Reply], *, content: str, structured_output: Any) -> Reply:
     """One reply over several attempts: usage and events add up, content is the last."""
-    usage = None
-    for a in attempts:
-        usage = a.usage if usage is None else usage + (a.usage or Usage())
+    usage = sum((a.usage for a in attempts), Usage())
     messages: list[dict] = []
     events: list[AgentEvent] = []
     for a in attempts:
@@ -621,7 +619,7 @@ def _reply(data: Record, started: float, events: list[AgentEvent] | None = None)
     new_messages = _as_message_list(data.get("newMessages"))
     return Reply(
         content=str(data.get("content", "")),
-        usage=Usage.from_messages(new_messages) or Usage.from_messages(messages),
+        usage=Usage.from_messages(new_messages) or Usage.from_messages(messages) or Usage(),
         messages=messages,
         new_messages=new_messages,
         elapsed_ms=int((time.monotonic() - started) * 1000),

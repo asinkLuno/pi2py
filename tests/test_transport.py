@@ -90,6 +90,9 @@ def test_shared_process_is_one_per_loop_and_replaces_a_dead_one() -> None:
     assert fresh is not revived
 
 
+# The loop is abandoned below, so asyncio's "task destroyed while pending" report
+# for the reader tasks is expected: a closed loop can never finish them.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_atexit_hook_kills_live_processes() -> None:
     process = PiProcess()
     loop = asyncio.new_event_loop()
