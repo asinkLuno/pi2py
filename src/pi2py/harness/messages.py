@@ -79,7 +79,7 @@ class MessageLog:
         for raw in raw_messages:
             message = tidy(raw)
             if message is not None:
-                self._put(message, ops)
+                ops = self._put(message, ops)
         return ops
 
     def feed(self, event: AgentEvent) -> list[dict[str, Any]]:

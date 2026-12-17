@@ -11,14 +11,11 @@ import os
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from pi2py import Agent, PiProcess, SidecarCommandError
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
@@ -185,11 +182,16 @@ def _write_extension_package(root: Path) -> Path:
 
 def test_agent_payload_carries_extensions_and_cwd(tmp_path: Path) -> None:
     extension = tmp_path / "ext.ts"
-    agent = Agent(model="m", provider={"id": "p"}, extensions=[extension], cwd=tmp_path)
+    agent = Agent(
+        model="m", provider={"id": "p", "baseUrl": "https://p.test/v1"}, extensions=[extension], cwd=tmp_path
+    )
     assert agent._payload["extensions"] == [str(extension)]
     assert agent._payload["cwd"] == str(tmp_path)
 
-    plain = Agent(model="m", provider={"id": "p"})
+    relative = Agent(model="m", provider={"id": "p", "baseUrl": "https://p.test/v1"}, cwd="rel")
+    assert relative._payload["cwd"] == str(Path.cwd() / "rel")  # resolved here, not in the sidecar
+
+    plain = Agent(model="m", provider={"id": "p", "baseUrl": "https://p.test/v1"})
     assert "extensions" not in plain._payload
     assert "cwd" not in plain._payload
 

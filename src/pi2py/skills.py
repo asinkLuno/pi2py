@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _NAME_RE = re.compile(r"^[a-z0-9-]+$")
+_OPENING_RE = re.compile(r"^---\r?\n")
+_CLOSING_RE = re.compile(r"\r?\n---")
 _MAX_NAME_LENGTH = 64
 _MAX_DESCRIPTION_LENGTH = 1024
 
@@ -46,11 +48,13 @@ def _split_frontmatter(text: str) -> tuple[str, str]:
     First closing fence only: ``---`` rules in the body come after it and
     stay in the body.
     """
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end != -1:
-            return text[4:end], text[end + 4 :].lstrip("\n")
-    return "", text
+    opening = _OPENING_RE.match(text)
+    if opening is None:
+        return "", text
+    closing = _CLOSING_RE.search(text, opening.end())
+    if closing is None:
+        return "", text
+    return text[opening.end() : closing.start()], text[closing.end() :].lstrip("\r\n")
 
 
 def _parse_frontmatter(block: str) -> dict[str, str]:
@@ -169,7 +173,8 @@ def _skills_from_dir(directory: Path, *, root_files: bool = True) -> list[Skill]
     out: list[Skill] = []
     try:
         entries = sorted(directory.iterdir())
-    except OSError:
+    except OSError as exc:
+        log.warning("cannot read skill directory %s: %r", directory, exc)
         return out
     for entry in entries:
         if entry.name.startswith(".") or entry.name == "node_modules":

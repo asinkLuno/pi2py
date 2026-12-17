@@ -148,12 +148,20 @@ async function connectMcpServer(def, onDisconnect) {
   transport.onclose = evict;
   transport.onerror = (err) => {
     log("mcp transport error:", err?.message ?? String(err));
+    evict();
   };
 
   const client = new Client({ name: "pi2py", version: "1" });
   client.onclose = evict;
   await client.connect(transport);
-  const { tools } = await client.listTools();
+  let tools;
+  try {
+    ({ tools } = await client.listTools());
+  } catch (err) {
+    // A failed handshake must not leak the child process / connection.
+    await client.close().catch(() => {});
+    throw err;
+  }
   // toolPrefix namespaces this server's tools (`db_add`, ...); without it a
   // duplicate name across servers shadows the earlier definition — mcpTools() warns.
   const prefix = typeof def.toolPrefix === "string" && def.toolPrefix ? `${def.toolPrefix}_` : "";
@@ -175,7 +183,9 @@ async function connectMcpServer(def, onDisconnect) {
           ...(result.isError ? { isError: true } : {}),
         };
       } catch (err) {
-        if (closed) evict();
+        // Evict unconditionally (idempotent): the cached entry may still be
+        // live even when `closed` is not yet true.
+        evict();
         throw err;
       }
     },
@@ -400,9 +410,12 @@ async function createExtensionHost(entries, cwd) {
     runner,
     activeTools: new Set(),
     knownTools: new Set(),
-    model: undefined,
-    systemPrompt: "",
   };
+  // Run-varying values (model, system prompt) are per-call, not host fields:
+  // hosts are shared across concurrent session runs, so mutable fields would
+  // let one run overwrite another's values. toolsForRun swaps this object
+  // synchronously right before the emit that consumes it.
+  let currentRun = { model: undefined, systemPrompt: "" };
   let thinkingLevel = "off";
   runner.bindCore(
     {
@@ -435,7 +448,7 @@ async function createExtensionHost(entries, cwd) {
       },
     },
     {
-      getModel: () => host.model,
+      getModel: () => currentRun.model,
       getScopedModels: () => [],
       isIdle: () => true,
       isProjectTrusted: () => true,
@@ -445,7 +458,7 @@ async function createExtensionHost(entries, cwd) {
       shutdown() {},
       getContextUsage: () => undefined,
       compact() {},
-      getSystemPrompt: () => host.systemPrompt,
+      getSystemPrompt: () => currentRun.systemPrompt,
     },
   );
   activateNewExtensionTools(host);
@@ -457,11 +470,13 @@ async function createExtensionHost(entries, cwd) {
   // forceSystemPrompt semantics: the handler-returned prompt becomes the
   // entire system message). Then the active extension tools are wrapped
   // with the runner's context (cwd, session, UI) for pi-agent-core.
-  host.toolsForRun = async (input) => {
+  host.toolsForRun = async (input, model, systemPrompt) => {
+    currentRun = { model, systemPrompt: systemPrompt ?? "" };
     const { systemPromptOptions } = await runner.emitBeforeAgentStart(
       { messageType: "user", prompt: input },
       { cwd },
     );
+    currentRun = { model: undefined, systemPrompt: "" };
     activateNewExtensionTools(host);
     const registered = runner
       .getAllRegisteredTools()
@@ -532,8 +547,39 @@ function slimAgentEvent(event) {
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-// Active agent.run handlers by request id — the out-of-band `abort` targets.
+// Active agent.run / agent.continue handlers by request id — the out-of-band
+// `abort` targets.
 const activeRuns = new Map();
+
+// Shared active-run lifecycle: register in activeRuns (so out-of-band abort
+// finds the handler), run an optional timeoutSeconds watchdog that aborts a
+// hung run, always deregister, and report the timeout afterwards.
+async function runWithWatchdog(kind, msg, agent, run) {
+  activeRuns.set(msg.id ?? null, { agent });
+  const timeoutSeconds = Number.isFinite(msg.timeoutSeconds) ? msg.timeoutSeconds : null;
+  let timedOut = false;
+  const watchdog =
+    timeoutSeconds !== null && timeoutSeconds > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          log(`${kind} exceeded ${timeoutSeconds}s, aborting`);
+          try {
+            agent.abort();
+          } catch (err) {
+            log("watchdog abort failed:", err?.message ?? String(err));
+          }
+        }, timeoutSeconds * 1000)
+      : null;
+  try {
+    await run();
+  } finally {
+    clearTimeout(watchdog);
+    if (activeRuns.get(msg.id ?? null)?.agent === agent) activeRuns.delete(msg.id ?? null);
+  }
+  if (timedOut) {
+    throw new Error(`${kind} timed out after ${timeoutSeconds}s and was aborted`);
+  }
+}
 
 // Shared result envelope for agent.run and agent.continue: final assistant
 // text, the full transcript, and only-this-run messages (usage stays per-run
@@ -675,10 +721,10 @@ const commands = {
     if (Array.isArray(msg.extensions) && msg.extensions.length > 0) {
       const cwd = typeof msg.cwd === "string" && msg.cwd ? msg.cwd : process.cwd();
       const host = await loadExtensionHost(msg.extensions, cwd);
-      host.model = model;
-      host.systemPrompt = systemPrompt ?? "";
       const { tools: extensionTools, systemPrompt: forcedPrompt } = await host.toolsForRun(
         msg.input,
+        model,
+        systemPrompt,
       );
       if (forcedPrompt !== undefined) systemPrompt = forcedPrompt;
       // Extensions override same-named MCP/skill tools, matching pi's registry.
@@ -698,7 +744,7 @@ const commands = {
       streamFn: (m, context, options) =>
         models.streamSimple(m, context, {
           ...options,
-          ...(sessionHeaders ? { headers: { ...options?.headers, ...sessionHeaders } } : {}),
+          headers: { ...entry.headers, ...options?.headers, ...sessionHeaders },
         }),
       initialState: {
         model,
@@ -728,36 +774,15 @@ const commands = {
           }
         })
       : null;
-    activeRuns.set(msg.id ?? null, { agent });
-    // Optional watchdog: abort a run that exceeds timeoutSeconds so a hung
-    // stream cannot wedge the sidecar. The abort lets prompt() settle, so
-    // the error below reports cleanly instead of the client killing us.
-    const timeoutSeconds = Number.isFinite(msg.timeoutSeconds) ? msg.timeoutSeconds : null;
-    let timedOut = false;
-    const watchdog =
-      timeoutSeconds !== null && timeoutSeconds > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            log(`agent.run exceeded ${timeoutSeconds}s, aborting`);
-            try {
-              agent.abort();
-            } catch (err) {
-              log("watchdog abort failed:", err?.message ?? String(err));
-            }
-          }, timeoutSeconds * 1000)
-        : null;
     try {
-      await agent.prompt(msg.input);
-      await agent.waitForIdle();
+      await runWithWatchdog("agent.run", msg, agent, async () => {
+        await agent.prompt(msg.input);
+        await agent.waitForIdle();
+      });
     } finally {
-      if (watchdog) clearTimeout(watchdog);
-      if (activeRuns.get(msg.id ?? null)?.agent === agent) activeRuns.delete(msg.id ?? null);
       unsubscribe?.();
     }
 
-    if (timedOut) {
-      throw new Error(`agent.run timed out after ${timeoutSeconds}s and was aborted`);
-    }
     if (agent.state.errorMessage) {
       throw new Error(agent.state.errorMessage);
     }
@@ -792,8 +817,10 @@ const commands = {
     const { piAi } = await loadPi();
     const agent = entry.agent;
     const previousCount = agent.state.messages.length;
-    await agent.continue();
-    await agent.waitForIdle();
+    await runWithWatchdog("agent.continue", msg, agent, async () => {
+      await agent.continue();
+      await agent.waitForIdle();
+    });
     return runResult(piAi, agent, previousCount);
   },
 
@@ -858,6 +885,20 @@ function enqueueLine(line) {
   } catch {
     runChained("global", () =>
       send({ type: "response", id: null, success: false, error: "parse error: line is not JSON" }),
+    );
+    return;
+  }
+  // A scalar/null payload (e.g. `null`) has no `type` to dispatch and would
+  // throw in this listener — fatal for the whole sidecar. Reply instead.
+  if (msg === null || typeof msg !== "object" || typeof msg.type !== "string") {
+    const id = typeof msg?.id === "string" ? msg.id : null;
+    runChained("global", () =>
+      send({
+        type: "response",
+        id,
+        success: false,
+        error: "parse error: line is not a command object",
+      }),
     );
     return;
   }

@@ -78,6 +78,13 @@ async def test_close_kills_process() -> None:
     assert not process.alive
 
 
+async def test_shared_process_concurrent_callers_share_one_sidecar() -> None:
+    """Two simultaneous first calls must not spawn two sidecars (leaking one)."""
+    procs = await asyncio.gather(*(shared_process() for _ in range(4)))
+    assert len({id(p) for p in procs}) == 1
+    await procs[0].close()
+
+
 def test_shared_process_is_one_per_loop_and_replaces_a_dead_one() -> None:
     async def main() -> PiProcess:
         first = await shared_process()

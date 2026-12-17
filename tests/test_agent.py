@@ -4,7 +4,6 @@ import io
 import json
 import os
 import shutil
-lazy from pathlib import Path
 
 import pytest
 from conftest import PROVIDER
@@ -68,7 +67,7 @@ async def test_print_response_renders_to_console() -> None:
     assert reply.content.strip()
 
 
-async def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
+async def test_audit_log_writes_one_file_per_run(tmp_path) -> None:
     agent = Agent(
         model="dots3-note-prev",
         provider=PROVIDER,
@@ -86,21 +85,21 @@ async def test_audit_log_writes_one_file_per_run(tmp_path: Path) -> None:
     assert entry["usage"]["totalTokens"] > 0
 
 
-async def test_audit_log_records_failures(tmp_path: Path) -> None:
+async def test_audit_log_records_failures(tmp_path) -> None:
     agent = Agent(model="no-such-model", provider=PROVIDER, name="bad", audit_dir=tmp_path)
     with pytest.raises(SidecarCommandError, match="no-such-model"):
         await agent.prompt("hello")
-    entry = json.loads(next(tmp_path.glob("bad-*.jsonl")).read_text(encoding="utf-8"))  # noqa: ASYNC240
+    entry = json.loads(next(tmp_path.glob("bad-*.jsonl")).read_text(encoding="utf-8"))
     assert "no-such-model" in entry["error"]
     assert "content" not in entry
 
 
-async def test_audit_log_covers_streaming_runs(tmp_path: Path) -> None:
+async def test_audit_log_covers_streaming_runs(tmp_path) -> None:
     agent = Agent(model="dots3-note-prev", provider=PROVIDER, name="s", audit_dir=tmp_path)
     events = [e async for e in agent.stream("hi")]
     assert events
     # the audit entry is written before the stream's end sentinel, so it
     # is on disk by the time the generator is exhausted
-    entry = json.loads(next(tmp_path.glob("s-*.jsonl")).read_text(encoding="utf-8"))  # noqa: ASYNC240
+    entry = json.loads(next(tmp_path.glob("s-*.jsonl")).read_text(encoding="utf-8"))
     assert entry["content"].strip()
     assert entry["usage"]["totalTokens"] > 0

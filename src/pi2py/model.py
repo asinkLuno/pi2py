@@ -95,7 +95,8 @@ class Provider(BaseModel):
 
     id: str
     name: str | None = None
-    base_url: str | None = Field(default=None, alias="baseUrl")
+    base_url: str = Field(alias="baseUrl")
+    """Endpoint the sidecar sends every model request to; required."""
     api: str = "openai-completions"
     """Stream implementation: ``openai-completions``, ``anthropic-messages`` ..."""
     api_key: str | None = Field(default=None, alias="apiKey")
@@ -112,6 +113,13 @@ class Provider(BaseModel):
             raise ValueError("api must be a stream implementation name")
         return value
 
+    @field_validator("base_url")
+    @classmethod
+    def _base_url_non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("baseUrl must be the provider's HTTP endpoint")
+        return value
+
     @model_validator(mode="after")
     def _expand(self) -> Self:
         for name in ("base_url", "api_key", "headers"):
@@ -121,10 +129,18 @@ class Provider(BaseModel):
                 raise ValueError(f"{self.id}: {exc}") from exc
         return self
 
-    def payload(self) -> dict[str, Any]:
-        """The dict the sidecar expects: camelCase keys, empty fields dropped."""
+    def payload(self, model_id: str | None = None) -> dict[str, Any]:
+        """The dict the sidecar expects: camelCase keys, empty fields dropped.
+
+        ``model_id`` (the model this payload is being built for) makes the
+        ``models`` array contain that id: a provider declaring no models gets
+        a synthesized ``{"id": model_id}`` entry, as the sidecar requires.
+        """
         data = self.model_dump(by_alias=True, exclude_none=True)
-        data["models"] = [m.payload() for m in self.models]
+        models = [m.payload() for m in self.models]
+        if not models and model_id is not None:
+            models = [{"id": model_id}]
+        data["models"] = models
         return {k: v for k, v in data.items() if v not in ({}, [])}
 
     def model(self, model_id: str) -> ModelInfo:
@@ -166,7 +182,7 @@ class ResolvedModel:
     model: ModelInfo
 
     def payload(self) -> dict[str, Any]:
-        return {"model": self.model.id, "provider": self.provider.payload()}
+        return {"model": self.model.id, "provider": self.provider.payload(self.model.id)}
 
 
 class ModelResolutionError(ValueError):
@@ -191,7 +207,12 @@ class ModelRegistry:
         if not file.is_file():
             return cls({})
         data = json.loads(file.read_text(encoding="utf-8"))
-        return cls(data.get("providers") or {})
+        if not isinstance(data, dict):
+            raise TypeError(f"{file}: models.json root must be a JSON object")
+        providers = data.get("providers") or {}
+        if not isinstance(providers, Mapping):
+            raise TypeError(f"{file}: 'providers' must be an object mapping ids to entries")
+        return cls(providers)
 
     @classmethod
     def default(cls) -> Self:

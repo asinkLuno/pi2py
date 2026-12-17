@@ -1,11 +1,12 @@
 """Offline Agent facade tests against a stub process: no sidecar, no network."""
 
+import asyncio
 import json
 from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from pi2py import AgentError, McpServer, SidecarCommandError
 from pi2py.agent import Agent, Reply, Usage
@@ -99,6 +100,18 @@ def test_agent_rejects_unknown_model() -> None:
         Agent(model="nope", provider=PROVIDER)
 
 
+def test_agent_rejects_provider_without_base_url() -> None:
+    with pytest.raises(ValidationError, match="baseUrl"):
+        Agent(model="m", provider={"id": "p", "apiKey": "k"})
+
+
+async def test_agent_payload_synthesizes_model_entry_for_unlisted_provider() -> None:
+    proc = StubProcess(["hi"])
+    provider = {k: v for k, v in PROVIDER.items() if k != "models"}
+    await Agent(model="m-ghost", provider=provider, process=proc).prompt("x")
+    assert proc.requests[0][1]["provider"]["models"] == [{"id": "m-ghost"}]
+
+
 # --- prompt / usage ------------------------------------------------------------
 
 
@@ -152,6 +165,43 @@ async def test_stream_yields_events_then_exposes_output() -> None:
     assert proc.requests[0][1]["stream"] is True
 
 
+async def test_stream_reports_error_instead_of_hanging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed sidecar startup surfaces as the stream's error, never a hang."""
+
+    async def no_sidecar() -> None:
+        raise RuntimeError("sidecar failed to start")
+
+    monkeypatch.setattr("pi2py.agent.shared_process", no_sidecar)
+    agent = Agent(model="m-small", provider=PROVIDER)
+    stream = agent.stream("x")
+    with pytest.raises(RuntimeError, match="sidecar failed to start"):
+        async for _ in stream:  # pragma: no branch - fails on the first event
+            pass
+
+
+async def test_stream_error_poisons_output() -> None:
+    proc = StubProcess([SidecarCommandError("provider returned status 500: boom")])
+    stream = _agent(proc).stream("x")
+    with pytest.raises(AgentError, match="500"):
+        [e async for e in stream]
+    # a drained-but-failed stream re-raises the turn's error, not a fake reply
+    with pytest.raises(AgentError, match="500"):
+        _ = stream.output
+    with pytest.raises(AgentError, match="500"):
+        await stream.drain()
+
+
+async def test_concurrent_prompts_are_serialized_not_dropped() -> None:
+    proc = StubProcess(["a", "b"])
+    agent = _agent(proc)
+    first, second = await asyncio.gather(agent.prompt("one"), agent.prompt("two"))
+    assert proc.requests[0][1]["messages"] == []
+    # the second turn ran after the first, so it saw the first's transcript
+    assert proc.requests[1][1]["messages"] == first.messages
+    assert agent.messages == second.messages
+    assert [m["content"][0]["text"] for m in second.messages] == ["one", "a", "two", "b"]
+
+
 # --- structured output ------------------------------------------------------
 
 
@@ -172,6 +222,31 @@ async def test_structured_output_gives_up_after_retries() -> None:
     with pytest.raises(StructuredOutputError):
         await _agent(proc).prompt("rate it", output_schema=Score)
     assert len(proc.requests) == 3
+
+
+async def test_structured_retry_audits_one_summary_entry(tmp_path) -> None:
+    audit_dir = tmp_path
+    proc = StubProcess(['{"total": "high"}', '{"total": 9}'])
+    agent = _agent(proc, name="s", audit_dir=audit_dir, structured_retries=1)
+    out = await agent.prompt("rate it", output_schema=Score)
+    files = sorted(audit_dir.glob("s-*.jsonl"))
+    assert len(files) == 1  # one entry for the whole prompt, not per retry
+    entry = json.loads(files[0].read_text(encoding="utf-8"))
+    assert entry["input"] == "rate it"
+    assert entry["content"] == out.content
+    assert entry["usage"]["total_tokens"] == 30  # both attempts' usage
+
+
+async def test_structured_failure_audits_one_error_entry(tmp_path) -> None:
+    proc = StubProcess(["nope", "still nope"])
+    agent = _agent(proc, name="bad", audit_dir=tmp_path, structured_retries=1)
+    with pytest.raises(StructuredOutputError):
+        await agent.prompt("rate it", output_schema=Score)
+    files = sorted(tmp_path.glob("bad-*.jsonl"))
+    assert len(files) == 1
+    entry = json.loads(files[0].read_text(encoding="utf-8"))
+    assert "StructuredOutputError" in entry["error"]
+    assert "content" not in entry
 
 
 # --- steer / continue / reset -------------------------------------------------
@@ -196,6 +271,13 @@ async def test_steer_continue_and_reset_target_this_agent() -> None:
     assert proc.requests[2][1]["followUp"] is True
     assert proc.requests[3][1] == {"sessionId": session_id}
     assert agent.messages == []
+
+
+async def test_continue_run_carries_the_watchdog_timeout() -> None:
+    proc = StubProcess(["a"])
+    agent = _agent(proc, run_timeout=5.0)
+    await agent.continue_run()
+    assert proc.requests[0][1]["timeoutSeconds"] == 15.0  # 5 s watchdog + 10 s grace
 
 
 # --- misc -------------------------------------------------------------------

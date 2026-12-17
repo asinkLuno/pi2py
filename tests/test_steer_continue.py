@@ -64,7 +64,7 @@ class _RecordingProcess:
 
 async def test_steer_and_continue_target_the_agent() -> None:
     proc = _RecordingProcess()
-    agent = Agent(model="m", provider={"id": "p"}, process=proc)
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://p.test/v1"}, process=proc)
     await agent.steer("focus on performance")
     await agent.steer("queue this", follow_up=True)
     out = await agent.continue_run()

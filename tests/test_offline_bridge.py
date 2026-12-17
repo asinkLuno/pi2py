@@ -26,6 +26,7 @@ from pi2py import (
     SidecarTimeout,
     ensure_sidecar,
 )
+from pi2py._install import SidecarInstallError
 from pi2py._node import _candidates
 from pi2py.agent import AgentEvent, EventStream, Reply, Usage
 
@@ -105,7 +106,7 @@ async def test_agent_recovers_after_initial_start_failure(
         "pi2py.transport.PiProcess",
         lambda: FlakyProcess(sidecar_dir=tmp_path),
     )
-    agent = Agent(model="m", provider={"id": "p"})
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"})
     with pytest.raises(PiProcessError, match="transient boot failure"):
         await agent.prompt("first")
     # Second call must retry spawning instead of reusing a broken PiProcess.
@@ -239,6 +240,106 @@ def test_sidecar_stdin_end_drains_inflight_command() -> None:
     ), f"missing ping response before exit; got: {records}"
 
 
+@needs_node
+def test_sidecar_rejects_non_object_line_without_dying() -> None:
+    """A scalar JSON line (e.g. `null`) must get an error response, not kill
+    the sidecar with an uncaught TypeError in the stdin data listener."""
+    import subprocess
+
+    assert NODE is not None
+    script = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node" / "sidecar.mjs"
+    res = subprocess.run(
+        [NODE, str(script)],
+        input='null\n42\n{"id":"2","type":"ping"}\n',
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    records = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+    errors = [
+        r for r in records if r.get("type") == "response" and r.get("success") is False
+    ]
+    assert len(errors) == 2, f"expected two error responses, got: {records}"
+    assert all(r.get("id") is None for r in errors)
+    assert any(
+        r.get("type") == "response" and r.get("id") == "2" and r.get("success") is True
+        for r in records
+    ), f"sidecar died on the null line; records: {records}"
+
+
+async def test_cancelled_request_cleans_up_and_late_response_is_dropped(
+    tmp_path: Path,
+) -> None:
+    """Cancelling request() must not leave a dead future that a late response
+    touches (InvalidStateError) nor break later requests."""
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            if (msg.type === "slow") {
+              setTimeout(() => send({ type: "response", id: msg.id, success: true, data: {} }), 300);
+              continue;
+            }
+            send({ type: "response", id: msg.id, success: true, data: { ok: true } });
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    async with PiProcess(sidecar_dir=tmp_path) as proc:
+        task = asyncio.create_task(proc.request("slow"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # give the late response time to arrive and be dropped by the reader
+        await asyncio.sleep(0.4)
+        assert proc._reader_task is not None
+        assert not proc._reader_task.done()
+        assert not proc._pending
+        assert (await proc.request("ping", timeout=2.0))["ok"] is True
+
+
+async def test_request_rejects_reserved_payload_keys() -> None:
+    """A payload carrying id/type must not overwrite protocol fields."""
+    proc = PiProcess()
+    with pytest.raises(PiProcessError, match="reserved by the JSONL protocol"):
+        await proc.request("echo", {"id": "5", "type": "evil"})
+    with pytest.raises(PiProcessError, match="reserved by the JSONL protocol"):
+        await proc.request("echo", {"id": "5"})
+    with pytest.raises(PiProcessError, match="reserved by the JSONL protocol"):
+        await proc.request("echo", {"type": "evil"})
+
+
+def test_ensure_sidecar_refuses_to_delete_a_foreign_override_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PI2PY_SIDECAR_DIR", str(tmp_path))
+    (tmp_path / "not-ours.txt").write_text("user data\n", encoding="utf-8")
+
+    def lose_rename_race(src: Path, dst: Path) -> None:
+        raise OSError("lost the rename race")
+
+    monkeypatch.setattr("pi2py._install._run_npm_ci", lambda _: None)
+    monkeypatch.setattr(Path, "rename", lose_rename_race)
+    with pytest.raises(SidecarInstallError, match="refusing to replace"):
+        ensure_sidecar()
+    assert (tmp_path / "not-ours.txt").read_text(encoding="utf-8") == "user data\n"
+
+
 # --- McpServer, usage, audit, render ---------------------------------------
 
 
@@ -282,7 +383,7 @@ async def test_audit_log_sanitizes_name_and_avoids_overwrite(
 
     agent = Agent(
         model="m",
-        provider={"id": "p"},
+        provider={"id": "p", "baseUrl": "http://localhost:9"},
         name="../evil/agent name",
         audit_dir=tmp_path,
     )
@@ -391,12 +492,12 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
 
 
 def test_agent_thinking_level_forwarded_and_validated() -> None:
-    agent = Agent(model="m", provider={"id": "p"}, thinking_level="high")
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"}, thinking_level="high")
     assert agent._payload["thinkingLevel"] == "high"
 
-    default_agent = Agent(model="m", provider={"id": "p"})
+    default_agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"})
     assert "thinkingLevel" not in default_agent._payload
 
     bad: object = "turbo"
     with pytest.raises(ValueError, match="invalid thinking_level"):
-        Agent(model="m", provider={"id": "p"}, thinking_level=bad)  # ty: ignore[invalid-argument-type]
+        Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"}, thinking_level=bad)  # ty: ignore[invalid-argument-type]

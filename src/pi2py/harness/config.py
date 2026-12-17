@@ -38,7 +38,8 @@ class NodeSettings(BaseModel):
     model: str | None = None
     provider: Provider | None = None
     instructions: str | list[str] | None = None
-    skills: list[Path] = Field(default_factory=list)
+    skills: list[Path] | None = None
+    """Unset (``None``) falls back to the harness-level skills; ``[]`` disables them."""
     thinking_level: ThinkingLevel | None = None
     run_timeout: float | None = Field(default=None, gt=0)
     session: bool = False

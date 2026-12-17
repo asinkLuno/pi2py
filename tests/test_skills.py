@@ -11,14 +11,11 @@ import os
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from pi2py import Agent, Skill, default_skill_dirs, load_skill, load_skills
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
@@ -139,6 +136,35 @@ def test_frontmatter_values_are_unquoted(tmp_path: Path) -> None:
     assert skill.description == "Single-quoted description."
 
 
+def test_crlf_frontmatter_is_supported(tmp_path: Path) -> None:
+    root = tmp_path / "crlf-skill"
+    root.mkdir()
+    md = root / "SKILL.md"
+    md.write_text(
+        "---\r\nname: crlf-skill\r\ndescription: A CRLF skill.\r\n---\r\n\r\nBody.",
+        encoding="utf-8",
+    )
+    assert load_skills([root]) == [
+        Skill("crlf-skill", "A CRLF skill.", root / "SKILL.md", root),
+    ]
+    assert load_skill(root) == "Body."
+
+
+def test_unreadable_skill_directory_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    scan = tmp_path / "scan"
+    scan.mkdir()
+
+    def denied(self: Path) -> object:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    with caplog.at_level("WARNING"):
+        assert load_skills([scan]) == []
+    assert "cannot read skill directory" in caplog.text
+
+
 def test_name_collision_keeps_first_discovered(tmp_path: Path) -> None:
     first = tmp_path / "a"
     first.mkdir()
@@ -199,7 +225,7 @@ def test_agent_include_default_skills_adds_standard_locations(
     monkeypatch.chdir(project)
     agent = Agent(
         model="m",
-        provider={"id": "p"},
+        provider={"id": "p", "baseUrl": "https://x.example"},
         skills=[explicit],
         include_default_skills=True,
     )
@@ -222,7 +248,7 @@ def test_agent_ships_skill_metadata_not_the_body(tmp_path: Path) -> None:
         "Remove AI-sounding writing.",
         body="Rewrite the text naturally.",
     )
-    agent = Agent(model="m", provider={"id": "p"}, instructions="Base.", skills=[root])
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://x.example"}, instructions="Base.", skills=[root])
     assert agent._instructions == "Base."
     assert agent._payload["skills"] == [
         {
@@ -235,7 +261,7 @@ def test_agent_ships_skill_metadata_not_the_body(tmp_path: Path) -> None:
 
 
 def test_agent_without_skills_sends_no_skills_field(tmp_path: Path) -> None:
-    agent = Agent(model="m", provider={"id": "p"})
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://x.example"})
     assert "skills" not in agent._payload
 
 
@@ -246,7 +272,7 @@ async def test_skill_argument_injects_for_one_prompt_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "SKILL.md").write_text("---\nname: s\n---\n\nSkill body.", encoding="utf-8")
-    agent = Agent(model="m", provider={"id": "p"}, instructions="Base.")
+    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://x.example"}, instructions="Base.")
 
     captured: list[dict] = []
 

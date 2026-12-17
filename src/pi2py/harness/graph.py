@@ -24,6 +24,7 @@ harness stores nothing on disk unless you hand it a :class:`Cache`, which lets a
 node whose node id, inputs, state and model were all seen before be skipped.
 """
 
+import asyncio
 import inspect
 import json
 from collections.abc import Callable, Sequence
@@ -98,7 +99,10 @@ class Cache(Protocol):
     """A store of node outputs keyed by :class:`NodeKey`.
 
     ``load`` returns the output saved under ``key`` or ``None`` for a miss; a
-    node whose output is ``None`` is never cached.
+    node whose output is ``None`` is never cached. A hit returns the saved
+    output without executing the node, so cached nodes must be pure:
+    function-node side effects (``ctx.state`` mutations, ``ctx.emit``) do
+    not replay on a hit.
     """
 
     def load(self, key: NodeKey) -> Any: ...
@@ -178,6 +182,8 @@ class NodeContext[StateT = Any, InputT = Any]:
         self.node_id = node_id
         self.seq = seq
         self.usage = Usage()
+        self._log = MessageLog()
+        """One log per attempt: asks within an attempt append instead of restarting."""
 
     @property
     def run_id(self) -> int:
@@ -220,7 +226,7 @@ class NodeContext[StateT = Any, InputT = Any]:
         # earlier turns; otherwise every ask is a fresh agent.
         key = self.deps.harness._session_key(self.run_id, self.node_id) if cfg.session else None
         agent = await self.deps.harness._agent(cfg, key)
-        log = MessageLog()
+        log = self._log
 
         def patch(ops: list[dict[str, Any]]) -> None:
             for op in ops:
@@ -274,6 +280,8 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         self._graph: Graph[Any, Any, Any, Any] | None = None
         self._process: ProcessHandle | None = process
         self._agents: dict[str, Agent] = {}
+        self._session_cfgs: dict[str, NodeSettings] = {}
+        self._agent_lock = asyncio.Lock()
         self._registry = self.settings.registry()
         self._runs: list[Run] = []
 
@@ -302,14 +310,15 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         instructions: str | Sequence[str] | None = None,
         skills: Sequence[str | Path] | None = None,
         thinking_level: ThinkingLevel | None = None,
-        session: bool = False,
+        session: bool | None = None,
     ) -> AnyStep:
         """An AI node: formats ``prompt``, calls the model, returns the reply.
 
         ``output`` unset → the reply text; a pydantic model → its validated instance.
         A string ``prompt`` is formatted with ``{state}`` / ``{inputs}``; a callable
-        receives the :class:`NodeContext`. ``session=True`` keeps one conversation
-        for this node across the ``ask`` calls of a run.
+        receives the :class:`NodeContext`. ``session`` unset lets the node's
+        settings decide; ``session=True`` keeps one conversation for this node
+        across the ``ask`` calls of a run.
         """
 
         async def node(ctx: NodeContext[StateT, InputT]) -> Any:
@@ -435,20 +444,27 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         run = Run(id=len(self._runs) + 1)
         self._runs.append(run)
         deps = RunDeps(run, self)
-        with HarnessPrinter(self).installed(verbose):
-            try:
-                async with self.build().iter(
-                    state=state, deps=deps, inputs=cast("InputT", inputs)
-                ) as graph_run:
-                    batch = await graph_run.next()
-                    while not isinstance(batch, EndMarker):
+        if state is None and self.state_type is not type(None):
+            state = self.state_type()
+        try:
+            with HarnessPrinter(self).installed(verbose):
+                try:
+                    async with self.build().iter(
+                        state=state, deps=deps, inputs=cast("InputT", inputs)
+                    ) as graph_run:
                         batch = await graph_run.next()
-                run.status, run.output = "completed", batch.value
-                deps.emit({"type": "run_finished", "status": "completed", "output": run.output})
-            except BaseException as e:
-                run.status, run.error = "failed", f"{type(e).__name__}: {e}"
-                deps.emit({"type": "run_finished", "status": "failed", "error": run.error})
-                raise
+                        while not isinstance(batch, EndMarker):
+                            batch = await graph_run.next()
+                    run.status, run.output = "completed", batch.value
+                    deps.emit(
+                        {"type": "run_finished", "status": "completed", "output": run.output}
+                    )
+                except BaseException as e:
+                    run.status, run.error = "failed", f"{type(e).__name__}: {e}"
+                    deps.emit({"type": "run_finished", "status": "failed", "error": run.error})
+                    raise
+        finally:
+            self._drop_session_agents(run.id)
         return run
 
     def runs(self) -> list[Run]:
@@ -461,6 +477,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
             return
         process, self._process = self._process, None
         self._agents.clear()  # they hold that process
+        self._session_cfgs.clear()
         await process.close()
 
     async def __aenter__(self) -> Harness[StateT, OutputT, InputT]:
@@ -473,26 +490,59 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     async def _agent(self, options: NodeSettings, session_key: str | None) -> Agent:
         """The agent for one node call; a session key hands back the agent
-        that already holds that conversation."""
-        if session_key is not None and session_key in self._agents:
-            return self._agents[session_key]
-        if self._process is None:
-            self._process = PiProcess()
-            await self._process.start()
-        agent = Agent(
-            model=cast("str", options.model),
-            provider=options.provider,
-            registry=self._registry,
-            instructions=options.instructions,
-            skills=list(options.skills) or None,
-            thinking_level=options.thinking_level,
-            run_timeout=options.run_timeout,
-            process=self._process,
-            mcp_servers=options.mcp_servers or [],
-        )
-        if session_key is not None:
-            self._agents[session_key] = agent
-        return agent
+        that already holds that conversation — but only if the ask's resolved
+        configuration still matches the one the agent was built with."""
+        async with self._agent_lock:
+            if session_key is not None:
+                cached = self._agents.get(session_key)
+                if cached is not None:
+                    conflicts = [
+                        name
+                        for name in (
+                            "model",
+                            "provider",
+                            "instructions",
+                            "skills",
+                            "thinking_level",
+                        )
+                        if getattr(options, name) != getattr(self._session_cfgs[session_key], name)
+                    ]
+                    if conflicts:
+                        raise HarnessError(
+                            f"session agent {session_key!r} already runs a different"
+                            f" {', '.join(conflicts)}; a session agent keeps its first"
+                            " configuration — drop the overrides or pass session=False"
+                        )
+                    return cached
+            if self._process is None:
+                self._process = PiProcess()
+                try:
+                    await self._process.start()
+                except BaseException:
+                    self._process = None
+                    raise
+            agent = Agent(
+                model=cast("str", options.model),
+                provider=options.provider,
+                registry=self._registry,
+                instructions=options.instructions,
+                skills=options.skills or None,
+                thinking_level=options.thinking_level,
+                run_timeout=options.run_timeout,
+                process=self._process,
+                mcp_servers=options.mcp_servers or [],
+            )
+            if session_key is not None:
+                self._agents[session_key] = agent
+                self._session_cfgs[session_key] = options
+            return agent
+
+    def _drop_session_agents(self, run_id: int) -> None:
+        """Sessions are per-run: forget this run's session agents once it ends."""
+        prefix = f"{run_id}:"
+        for key in [k for k in self._agents if k.startswith(prefix)]:
+            del self._agents[key]
+            del self._session_cfgs[key]
 
     @staticmethod
     def _session_key(run_id: int, node_id: str) -> str:

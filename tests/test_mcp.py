@@ -1,6 +1,7 @@
 """MCP wiring: the sidecar connects to a stdio MCP server and the model
 calls its tools (docs/tools-mcp.md)."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -146,6 +147,70 @@ async def test_tool_timeout_cuts_a_slow_call_and_keeps_the_server_usable() -> No
     assert "timed out" in timed_out.lower()
     assert slept == "slept 1"
     assert elapsed < 15  # cut at ~3 s, not after the tool's 30 s
+
+
+_HANDSHAKE_FAIL_SERVER = """
+import json, os, sys
+from pathlib import Path
+
+Path(sys.argv[1]).write_text(str(os.getpid()))
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        reply = {
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "protocolVersion": msg["params"]["protocolVersion"],
+                "capabilities": {},
+                "serverInfo": {"name": "handshake-fail", "version": "1"},
+            },
+        }
+    elif method == "tools/list":
+        reply = {
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "error": {"code": -32000, "message": "boom tools/list"},
+        }
+    else:
+        continue
+    sys.stdout.write(json.dumps(reply) + "\\n")
+    sys.stdout.flush()
+"""
+
+
+@needs_node
+async def test_failed_handshake_does_not_leak_the_server_process(tmp_path: Path) -> None:
+    """connect() succeeded but listTools() failed: the stdio child must be
+    closed (no leaked process), and the error must reach the caller."""
+    pid_file = tmp_path / "server.pid"
+    script = tmp_path / "handshake_fail_server.py"
+    script.write_text(_HANDSHAKE_FAIL_SERVER, encoding="utf-8")
+
+    agent = Agent(
+        model="dots3-note-prev",
+        provider=PROVIDER,
+        mcp_servers=[McpServer(command=sys.executable, args=[str(script), str(pid_file)])],
+    )
+    with pytest.raises(SidecarCommandError, match="tools/list"):
+        await agent.prompt("hi")
+
+    for _ in range(100):
+        if pid_file.is_file():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.is_file(), "fake server never started"
+    pid = int(pid_file.read_text(encoding="utf-8").strip())
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break  # exited: the sidecar closed the client instead of leaking it
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail(f"stdio MCP server (pid {pid}) leaked after a failed handshake")
 
 
 @pytest.mark.skipif(

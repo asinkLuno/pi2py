@@ -19,12 +19,14 @@ event loop.
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -209,7 +211,11 @@ def _ame_delta(raw: Mapping[str, object], event_type: str, kind: str) -> str:
 
 
 class EventStream:
-    """Events of one streaming turn; ``.output`` is the :class:`Reply` once drained."""
+    """Events of one streaming turn; ``.output`` is the :class:`Reply` once drained.
+
+    If the turn fails, the error surfaces from the iteration and later
+    ``.output`` access re-raises it instead of fabricating a reply.
+    """
 
     def __init__(
         self, events: AsyncIterator[AgentEvent], output: Callable[[EventStream], Reply]
@@ -218,6 +224,7 @@ class EventStream:
         self._output = output
         self.collected: list[AgentEvent] = []
         self._done = False
+        self._error: BaseException | None = None
 
     def __aiter__(self) -> Self:
         return self
@@ -228,12 +235,18 @@ class EventStream:
         except StopAsyncIteration:
             self._done = True
             raise
+        except BaseException as exc:
+            self._done = True
+            self._error = exc
+            raise
         self.collected.append(event)
         return event
 
     @property
     def output(self) -> Reply:
         """The finished turn's reply; only valid after the stream is exhausted."""
+        if self._error is not None:
+            raise self._error
         if not self._done:
             raise RuntimeError("stream is not exhausted yet — iterate it to the end first")
         return self._output(self)
@@ -350,6 +363,12 @@ class Agent:
     ``audit_dir`` (with ``name``) turns on per-turn audit logging: every
     :meth:`prompt` writes one summary JSONL entry — input, output, aggregated
     usage, or the error — to ``<audit_dir>/<name>-<timestamp>-<id>.jsonl``.
+    A structured-output prompt writes one entry for the whole prompt — the
+    reply after any retries, or the final error — not one per retry.
+
+    Turns are serialized per agent: at most one ``prompt``/``stream``/
+    ``continue_run`` is in flight; concurrent calls wait for the current
+    turn to finish, so no turn is lost.
 
     Every agent in an event loop shares that loop's sidecar unless ``process``
     injects another :class:`pi2py.transport.PiProcess`.
@@ -398,6 +417,7 @@ class Agent:
         self._audit_dir = Path(audit_dir) if audit_dir is not None else None
         self._id = uuid.uuid4().hex
         self._process = process
+        self._turn_lock = asyncio.Lock()
         self.messages: list[dict] = []
 
     # -- turns ----------------------------------------------------------------
@@ -451,7 +471,7 @@ class Agent:
         become this turn's user messages; after an aborted turn the model
         resumes from its partial reply.
         """
-        return await self._ask("agent.continue", {"sessionId": self._id}, "(continue)")
+        return await self._ask("agent.continue", self._continue_payload, "(continue)")
 
     async def reset(self) -> None:
         """Forget the conversation: the transcript here and the agent the
@@ -468,52 +488,75 @@ class Agent:
 
         Each attempt is a real turn, so the model sees its own failed reply;
         the result merges the attempts — usage and events add up, content is
-        the last reply's.
+        the last reply's. The audit log gets one summary entry for the whole
+        prompt: the reply after any retries, or the final error.
         """
         ask = (
             f"{instructions}\n\n{schema_prompt(schema)}" if instructions else schema_prompt(schema)
         )
         prompt = input
         attempts: list[Reply] = []
-        for attempt in range(self._structured_retries + 1):
-            out = await self._turn(ask, prompt)
-            attempts.append(out)
-            try:
-                parsed = parse_structured(out.content, schema)
-            except StructuredOutputError as exc:
-                if attempt == self._structured_retries:
-                    raise
-                prompt = (
-                    f"Your previous reply was not valid JSON for the schema: {exc}. "
-                    "Reply again with the JSON document only."
+        try:
+            for attempt in range(self._structured_retries + 1):
+                out = await self._turn(ask, prompt, audit=False)
+                attempts.append(out)
+                try:
+                    parsed = parse_structured(out.content, schema)
+                except StructuredOutputError as exc:
+                    if attempt == self._structured_retries:
+                        raise
+                    prompt = (
+                        f"Your previous reply was not valid JSON for the schema: {exc}. "
+                        "Reply again with the JSON document only."
+                    )
+                    continue
+                reply = _merged(attempts, content=out.content, structured_output=parsed)
+                self._audit(
+                    input,
+                    content=out.content,
+                    usage=reply.usage.as_dict() if reply.usage != Usage() else None,
                 )
-                continue
-            return _merged(attempts, content=out.content, structured_output=parsed)
+                return reply
+        except BaseException as exc:
+            self._audit(input, error=exc)
+            raise
         raise AssertionError("unreachable")
 
-    async def _turn(self, instructions: str | None, input: str) -> Reply:
-        return await self._ask("agent.run", self._base_payload(instructions, input), input)
+    async def _turn(self, instructions: str | None, input: str, *, audit: bool = True) -> Reply:
+        return await self._ask(
+            "agent.run", partial(self._base_payload, instructions, input), input, audit=audit
+        )
 
-    async def _ask(self, command: str, payload: dict[str, Any], input: str) -> Reply:
+    async def _ask(
+        self,
+        command: str,
+        payload: Callable[[], dict[str, Any]],
+        input: str,
+        *,
+        audit: bool = True,
+    ) -> Reply:
         started = time.monotonic()
-        try:
-            data = await (await self._ensure_process()).request(
-                command, payload, timeout=self._wait_timeout()
-            )
-        except SidecarCommandError as exc:
-            error: BaseException = AgentError(str(exc))
-            self._audit(input, None, error)
-            raise error from exc
-        except BaseException as exc:
-            self._audit(input, None, exc)
-            raise
-        self._audit(input, data, None)
-        reply = _reply(data, started)
-        self.messages = reply.messages
+        async with self._turn_lock:
+            try:
+                data = await (await self._ensure_process()).request(
+                    command, payload(), timeout=self._wait_timeout()
+                )
+            except SidecarCommandError as exc:
+                error: BaseException = AgentError(str(exc))
+                if audit:
+                    self._audit(input, error=error)
+                raise error from exc
+            except BaseException as exc:
+                if audit:
+                    self._audit(input, error=exc)
+                raise
+            reply = _reply(data, started)
+            self.messages = reply.messages
+        if audit:
+            self._audit(input, content=reply.content, usage=_audit_usage(data))
         return reply
 
     def _stream(self, instructions: str | None, input: str) -> EventStream:
-        payload = self._base_payload(instructions, input)
         events: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         outcome = _Streamed()
 
@@ -523,27 +566,35 @@ class Agent:
                 events.put_nowait(AgentEvent(type=str(event.get("type", "")), raw=event))
 
         async def work() -> None:
-            process = await self._ensure_process()
-            outcome.started = time.monotonic()
+            # Everything — process startup included — sits inside the try, so
+            # the None sentinel is always enqueued and a failed startup
+            # surfaces as the stream's error instead of hanging the reader.
             try:
-                data = await process.request(
-                    "agent.run",
-                    {**payload, "stream": True},
-                    timeout=self._wait_timeout(),
-                    on_event=deliver,
-                )
-            except SidecarCommandError as exc:
-                outcome.error = AgentError(str(exc))
-                self._audit(input, None, exc)
-            except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
-                outcome.error = exc
-                self._audit(input, None, exc)
-            else:
-                # written before the None sentinel, so the file exists by
-                # the time the stream is exhausted
-                self._audit(input, data, None)
-                outcome.data = data
-                self.messages = _as_message_list(data.get("messages"))
+                async with self._turn_lock:
+                    payload = {**self._base_payload(instructions, input), "stream": True}
+                    try:
+                        process = await self._ensure_process()
+                        outcome.started = time.monotonic()
+                        data = await process.request(
+                            "agent.run", payload, timeout=self._wait_timeout(), on_event=deliver
+                        )
+                    except SidecarCommandError as exc:
+                        error = AgentError(str(exc))
+                        outcome.error = error
+                        self._audit(input, error=error)
+                    except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
+                        outcome.error = exc
+                        self._audit(input, error=exc)
+                    else:
+                        # written before the None sentinel, so the file exists by
+                        # the time the stream is exhausted
+                        self._audit(
+                            input,
+                            content=str(data.get("content", "")),
+                            usage=_audit_usage(data),
+                        )
+                        outcome.data = data
+                        self.messages = _as_message_list(data.get("messages"))
             finally:
                 events.put_nowait(None)
 
@@ -567,6 +618,12 @@ class Agent:
     async def _ensure_process(self) -> ProcessHandle:
         return self._process if self._process is not None else await shared_process()
 
+    def _continue_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"sessionId": self._id}
+        if self._run_timeout is not None:
+            payload["timeoutSeconds"] = self._wait_timeout()
+        return payload
+
     def _wait_timeout(self) -> float | None:
         """Transport wait budget: the watchdog fires first, then a short
         grace period for the aborted turn's error response to arrive."""
@@ -584,7 +641,14 @@ class Agent:
             "input": input,
         }
 
-    def _audit(self, input: str, data: Record | None, error: BaseException | None) -> None:
+    def _audit(
+        self,
+        input: str,
+        *,
+        content: str | None = None,
+        usage: dict[str, int | float] | None = None,
+        error: BaseException | None = None,
+    ) -> None:
         """Write one summary entry of the turn to ``<audit_dir>/<name>-<ts>-<id>.jsonl``.
 
         Called for successes and failures alike — an audit log that only
@@ -598,9 +662,9 @@ class Agent:
         if error is not None:
             entry["error"] = repr(error)
         else:
-            assert data is not None
-            entry["content"] = str(data.get("content", ""))
-            entry["usage"] = _audit_usage(data)
+            assert content is not None
+            entry["content"] = content
+            entry["usage"] = usage
         try:
             self._audit_dir.mkdir(parents=True, exist_ok=True)
             safe = _sanitize_audit_name(self._name)
@@ -663,7 +727,9 @@ def _extension_payload(
     if extensions:
         payload["extensions"] = [str(Path(p).expanduser()) for p in extensions]
     if cwd is not None:
-        payload["cwd"] = str(Path(cwd).expanduser())
+        # resolved here, not in the sidecar, so a relative path means *this*
+        # process's cwd
+        payload["cwd"] = os.path.abspath(Path(cwd).expanduser())
     elif extensions:
         payload["cwd"] = str(Path.cwd())
     return payload

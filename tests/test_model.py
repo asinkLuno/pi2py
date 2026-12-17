@@ -92,6 +92,16 @@ def test_registry_from_pi_config(tmp_path: Path) -> None:
     assert set(reg.providers) == {"acme"}
 
 
+def test_registry_from_pi_config_rejects_malformed_roots(tmp_path: Path) -> None:
+    path = tmp_path / "models.json"
+    path.write_text(json.dumps(["acme"]), encoding="utf-8")
+    with pytest.raises(TypeError, match="object"):
+        ModelRegistry.from_pi_config(path)
+    path.write_text(json.dumps({"providers": ["acme"]}), encoding="utf-8")
+    with pytest.raises(TypeError, match="providers"):
+        ModelRegistry.from_pi_config(path)
+
+
 def test_registry_default_reads_pi_models_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -102,8 +112,30 @@ def test_registry_default_reads_pi_models_json(
     assert "acme" in ModelRegistry.default().providers
 
 
-def test_minimal_inline_provider_needs_only_id() -> None:
+def test_minimal_inline_provider_needs_id_and_base_url() -> None:
     """A hand-written provider dict gets pi's defaults; the sidecar is the final judge."""
-    provider = Provider.model_validate({"id": "p", "apiKey": "k"})
+    with pytest.raises(ValidationError, match="baseUrl"):
+        Provider.model_validate({"id": "p", "apiKey": "k"})
+    with pytest.raises(ValidationError, match="baseUrl"):
+        Provider.model_validate({"id": "p", "baseUrl": "   ", "apiKey": "k"})
+    provider = Provider.model_validate({"id": "p", "baseUrl": "https://p.test/v1", "apiKey": "k"})
     assert provider.api == "openai-completions"
-    assert provider.payload() == {"id": "p", "apiKey": "k", "api": "openai-completions"}
+    assert provider.payload() == {
+        "id": "p",
+        "baseUrl": "https://p.test/v1",
+        "apiKey": "k",
+        "api": "openai-completions",
+    }
+
+
+def test_provider_payload_synthesizes_the_requested_model() -> None:
+    provider = Provider.model_validate({"id": "p", "baseUrl": "https://p.test/v1"})
+    assert provider.payload("m-ghost")["models"] == [{"id": "m-ghost"}]
+    assert "models" not in provider.payload()  # no id requested, nothing declared
+
+
+def test_provider_payload_carries_headers() -> None:
+    provider = Provider.model_validate(
+        {"id": "p", "baseUrl": "https://p.test/v1", "headers": {"x-trace": "1"}}
+    )
+    assert provider.payload("m")["headers"] == {"x-trace": "1"}

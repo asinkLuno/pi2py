@@ -14,7 +14,9 @@ from pi2py.harness import (
     HarnessSettings,
     NodeContext,
     NodeKey,
+    NodeSettings,
 )
+from pi2py.harness.messages import MessageLog
 from pi2py.transport import ProcessHandle, Record
 
 USAGE = {"input": 10, "output": 5, "cost": {"total": 0.25}}
@@ -74,7 +76,7 @@ class Score(BaseModel):
 def h() -> Harness[State, str, str]:
     settings = HarnessSettings(
         model="prov/m",
-        providers={"prov": {"apiKey": "k"}, "other": {"apiKey": "k"}},
+        providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}, "other": {"apiKey": "k", "baseUrl": "https://x.example"}},
     )
     return Harness(
         state_type=State,
@@ -159,7 +161,7 @@ def test_step_names_a_node_and_an_unknown_node_is_a_clear_error(
 async def test_ai_node_takes_its_model_from_the_argument_then_the_node_then_the_global() -> None:
     settings = HarnessSettings(
         model="prov/global",
-        providers={"prov": {"apiKey": "k"}},
+        providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}},
         nodes={"draft": {"model": "prov/node"}},
     )
     h = Harness(state_type=State, output_type=str, name="essay", settings=settings)
@@ -377,7 +379,7 @@ async def test_mcp_servers_reach_the_agent_and_a_node_replaces_them() -> None:
     browser = McpServer(command="npx", args=["-y", "chrome-devtools-mcp"], tool_prefix="browser")
     settings = HarnessSettings(
         model="prov/m",
-        providers={"prov": {"apiKey": "k"}},
+        providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}},
         mcp_servers=[shared],
         nodes={"browse": {"mcp_servers": [browser]}},
     )
@@ -450,7 +452,7 @@ async def test_cache_skips_nodes_whose_inputs_state_and_model_are_unchanged() ->
         state_type=State,
         output_type=str,
         cache=DictCache(),
-        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k"}}),
+        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
     )
     h._process = ScriptedProcess(lambda p: f"draft of {p['input']}")
     calls: list[str] = []
@@ -507,3 +509,132 @@ async def test_verbose_run_prints_a_skipped_node(tmp_path: Path) -> None:
     assert "· work skipped (cache)" in text
     assert result.output == "done x"
     assert h._process.requests == []  # the model was never asked
+
+
+# --- regression coverage for the reviewed defects ----------------------------
+
+
+def test_message_log_extend_returns_the_set_patches() -> None:
+    log = MessageLog()
+    ops = log.extend(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "text", "text": "yo"}]},
+        ]
+    )
+    assert [(op["op"], op["index"]) for op in ops] == [("set", 0), ("set", 1)]
+    assert ops[1]["message"] == {"role": "assistant", "model": None, "blocks": [{"type": "text", "text": "yo"}]}
+
+
+async def test_node_session_setting_survives_an_unset_ai_session_argument() -> None:
+    settings = HarnessSettings(
+        model="prov/m",
+        providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}},
+        nodes={"talk": {"session": True}},
+    )
+    h = Harness(state_type=State, output_type=str, settings=settings)
+    proc = ScriptedProcess(lambda p: f"done {p['input']}")
+    h._process = proc
+    talk, off = h.ai("talk", "hi"), h.ai("talk2", "hi", session=False)
+    h.add(h.edge_from(h.start_node).to(talk), h.edge_from(talk).to(off))
+    h.add(h.edge_from(off).to(h.end_node))
+    await h.run(None)
+    shared_first, shared_second = proc.requests
+    assert shared_second["messages"][: len(shared_first["messages"])] == shared_first["messages"]
+
+
+def test_node_skills_fall_back_to_the_harness_default() -> None:
+    settings = HarnessSettings(
+        skills=[Path("/global/skills")], nodes={"explicit": {"skills": []}}
+    )
+    assert settings.node("unset").skills == [Path("/global/skills")]
+    assert settings.node("explicit").skills == []
+    assert NodeSettings().skills is None
+
+
+async def test_two_asks_in_one_attempt_share_one_message_log() -> None:
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
+    )
+    turn = [{"role": "assistant", "content": [{"type": "text", "text": "m"}]}]
+    h._process = ScriptedProcess(lambda p: '{"total": 1}', new_messages=turn)
+    events: list[dict[str, Any]] = []
+    h.on_event = events.append
+
+    @h.step
+    async def talk(ctx: NodeContext[State, None]) -> str:
+        await ctx.ask("a", output=Score)
+        return str((await ctx.ask("b", output=Score)).structured_output)
+
+    h.add(h.edge_from(h.start_node).to(talk), h.edge_from(talk).to(h.end_node))
+    await h.run(None)
+    patches = [e for e in events if e["type"] == "attempt_messages"]
+    assert [e["index"] for e in patches] == [0, 1]  # the second ask appends, not restarts
+
+
+async def test_session_ask_with_new_settings_fails_loudly() -> None:
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(
+            model="prov/m",
+            providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}, "other": {"apiKey": "k", "baseUrl": "https://x.example"}},
+        ),
+    )
+    h._process = ScriptedProcess(lambda p: "ok")
+
+    @h.step
+    async def talk(ctx: NodeContext[State, None]) -> str:
+        await ctx.ask("first", session=True)
+        return (await ctx.ask("second", session=True, model="other/m2")).content
+
+    h.add(h.edge_from(h.start_node).to(talk), h.edge_from(talk).to(h.end_node))
+    with pytest.raises(HarnessError, match="different model"):
+        await h.run(None)
+
+
+async def test_session_agents_are_dropped_when_the_run_ends() -> None:
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(
+            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}, nodes={"talk": {"session": True}}
+        ),
+    )
+    proc = ScriptedProcess(lambda p: "ok")
+    h._process = proc
+
+    @h.step
+    async def talk(ctx: NodeContext[State, None]) -> str:
+        return (await ctx.ask("hi")).content
+
+    h.add(h.edge_from(h.start_node).to(talk), h.edge_from(talk).to(h.end_node))
+    await h.run(None)
+    await h.run(None)
+    assert proc.requests[1]["messages"] == proc.requests[0]["messages"]  # per-run session
+    assert h._agents == {}
+    assert h._session_cfgs == {}
+
+
+async def test_failed_process_start_leaves_no_process_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pi2py.harness.graph as graph_mod
+
+    class BrokenProcess:
+        async def start(self) -> None:
+            raise RuntimeError("no node")
+
+    monkeypatch.setattr(graph_mod, "PiProcess", BrokenProcess)
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
+    )
+    work = h.ai("work", "do")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+    with pytest.raises(RuntimeError, match="no node"):
+        await h.run(None)
+    assert h._process is None  # a failed start does not leave a broken instance

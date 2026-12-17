@@ -78,7 +78,8 @@ def sidecar_cache_dir() -> Path:
 
 
 def _npm_path() -> str:
-    node = find_node()
+    # absolute: npm ci runs with cwd=directory, not the caller's cwd
+    node = os.path.abspath(find_node())
     # npm ships with node; prefer the one sitting next to the binary.
     for sibling in (Path(node).with_name("npm"), Path(node).with_name("npm.cmd")):
         if sibling.is_file():
@@ -86,6 +87,11 @@ def _npm_path() -> str:
     if found := shutil.which("npm"):
         return found
     raise SidecarInstallError(f"npm not found next to {node} or on PATH")
+
+
+def _looks_like_our_sidecar(directory: Path) -> bool:
+    """A directory we are willing to replace: our own recognizable layout."""
+    return (directory / "sidecar.mjs").is_file() and (directory / "package.json").is_file()
 
 
 def _run_npm_ci(directory: Path) -> None:
@@ -135,6 +141,12 @@ def ensure_sidecar() -> Path:
                 _sync_script_if_stale(target)
                 return target
             if target.exists():
+                if not _looks_like_our_sidecar(target):
+                    raise SidecarInstallError(
+                        f"refusing to replace {target}: it exists but is not a "
+                        "pi2py sidecar directory (missing sidecar.mjs/package.json). "
+                        "Point PI2PY_SIDECAR_DIR at an empty or pi2py-owned directory."
+                    ) from None
                 shutil.rmtree(target, ignore_errors=True)
                 staging.rename(target)
             else:

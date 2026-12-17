@@ -40,6 +40,7 @@ RecordHandler = Callable[[str, Record], object]
 
 _STARTUP_TIMEOUT = 15.0
 _CLOSE_TIMEOUT = 5.0
+_STDERR_DRAIN_TIMEOUT = 1.0
 _PROTOCOL = 1
 
 
@@ -162,8 +163,14 @@ class PiProcess:
         """Spawn the sidecar and wait for its ``ready`` record."""
         if self._proc is not None:
             raise PiProcessError("PiProcess already started")
+        # cwd is sidecar_dir, so relative paths would resolve against it:
+        # anchor node, dir and script to the caller's directory first.
         node = self._node_path or await asyncio.to_thread(find_node)
-        sidecar_dir = self._sidecar_dir or await asyncio.to_thread(ensure_sidecar)
+        if os.sep in node:
+            node = await asyncio.to_thread(os.path.abspath, node)
+        sidecar_dir = (
+            self._sidecar_dir or await asyncio.to_thread(ensure_sidecar)
+        ).resolve()
         script = sidecar_dir / "sidecar.mjs"
         if not script.is_file():
             raise PiProcessError(f"sidecar script not found: {script}")
@@ -188,7 +195,14 @@ class PiProcess:
         self._reader_task = asyncio.create_task(self._reader_loop(proc), name="pi2py-reader")
         self._stderr_task = asyncio.create_task(self._stderr_loop(proc), name="pi2py-stderr")
         _LIVE.add(self)
-        await self._await_ready()
+        try:
+            await self._await_ready()
+        except asyncio.CancelledError:
+            await self.close()
+            raise
+        except BaseException:
+            await self.close()
+            raise
 
     async def _await_ready(self) -> None:
         try:
@@ -198,6 +212,9 @@ class PiProcess:
             raise PiProcessError(
                 f"sidecar did not report ready within {self._startup_timeout}s\n{self.stderr_tail}"
             ) from None
+        except asyncio.CancelledError:
+            await self.close()
+            raise
         failure = self._fatal or (self._death_message() if self._dead else None)
         if failure is None:
             if self._protocol == _PROTOCOL:
@@ -222,6 +239,12 @@ class PiProcess:
         Raises SidecarCommandError if the sidecar reports failure,
         SidecarTimeout on timeout, PiProcessError if the process is gone.
         """
+        if payload:
+            conflicts = {"id", "type"} & payload.keys()
+            if conflicts:
+                raise PiProcessError(
+                    f"payload keys {sorted(conflicts)} are reserved by the JSONL protocol"
+                )
         if self._proc is None:
             raise PiProcessError("PiProcess not started")
         pending, pid = self._register_pending(on_event)
@@ -241,6 +264,10 @@ class PiProcess:
             if self._dead:
                 raise PiProcessError(self._death_message()) from None
             raise SidecarTimeout(f"no response for {command!r} within {timeout}s") from None
+        except asyncio.CancelledError:
+            # clean up exactly like the timeout path, then re-raise
+            self._abort_timed_out(pid)
+            raise
         if pending.future.cancelled():
             raise PiProcessError(self._death_message())
         exc = pending.future.exception()
@@ -330,6 +357,7 @@ class PiProcess:
         self._tap("tx", record)
 
     async def _reader_loop(self, proc: asyncio.subprocess.Process) -> None:
+        loop = asyncio.get_running_loop()
         assert proc.stdout is not None
         # Read raw chunks instead of StreamReader.readline: the default 64 KiB
         # line limit breaks on large tool results (e.g. a whole glossary).
@@ -352,7 +380,11 @@ class PiProcess:
                 proc.kill()
             raise
         finally:
-            await self._on_death(proc)
+            # A coroutine abandoned without close() (loop closed or dropped
+            # unreferenced) is finalized by gc: GeneratorExit is in flight and
+            # awaiting is impossible. The atexit hook reaps the sidecar then.
+            if loop.is_running():
+                await self._on_death(proc)
 
     async def _stderr_loop(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stderr is not None
@@ -385,6 +417,11 @@ class PiProcess:
                 self._stderr_lines.append(
                     "[pi2py] stray response: " + json.dumps(record, ensure_ascii=False)[:200]
                 )
+            return
+        if pending.future.done():
+            # the waiter timed out or was cancelled between the future being
+            # cancelled and this response arriving — touching it again would
+            # raise InvalidStateError inside the reader task
             return
         if record.get("success"):
             data = record.get("data")
@@ -430,6 +467,14 @@ class PiProcess:
         code = await proc.wait()
         if self._dead:
             return
+        stderr_task = self._stderr_task
+        if stderr_task is not None and not stderr_task.done():
+            # Boundedly wait for the stderr drain so the death message carries
+            # the full tail. Shielded: close() cancels the reader (this task)
+            # before the stderr task, and that cancellation must not kill the
+            # drain — nor may this wait outlive its bound.
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(stderr_task), _STDERR_DRAIN_TIMEOUT)
         self._dead = True
         self._exit_code = code
         pending = list(self._pending.items())
@@ -489,6 +534,9 @@ atexit.register(_kill_at_exit)
 _shared_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, PiProcess] = (
     weakref.WeakKeyDictionary()
 )
+_shared_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 async def shared_process() -> PiProcess:
@@ -497,7 +545,17 @@ async def shared_process() -> PiProcess:
     replaced on the next call."""
     loop = asyncio.get_running_loop()
     process = _shared_by_loop.get(loop)
-    if process is None or not process.alive:
+    if process is not None and process.alive:
+        return process
+    lock = _shared_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _shared_locks[loop] = lock
+    async with lock:
+        # double-check: a concurrent caller may have started it meanwhile
+        process = _shared_by_loop.get(loop)
+        if process is not None and process.alive:
+            return process
         if process is not None:
             await process.close()
         process = PiProcess()

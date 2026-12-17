@@ -108,7 +108,8 @@ def find_node() -> str:
             rejected.append(f"{path} (could not determine version)")
             continue
         if version >= MIN_NODE:
-            return path
+            # absolute: callers may spawn node with a different cwd
+            return os.path.abspath(path)
         rejected.append(
             f"{path} ({version[0]}.{version[1]}.{version[2]} < {MIN_NODE[0]}.{MIN_NODE[1]}.{MIN_NODE[2]})"
         )
