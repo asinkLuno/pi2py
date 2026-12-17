@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pi2py import Agent, SidecarCommandError
+from pi2py import Agent, PiProcess, SidecarCommandError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -25,12 +25,27 @@ needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 EXTENSION_TS = """
 import { Type } from "@sinclair/typebox";
+import { writeFileSync } from "node:fs";
+import { join as joinPath } from "node:path";
+
+// Module-level state shared across jiti evaluations via globalThis: one host
+// per (cwd, entries) evaluates this module once, so a second run through a
+// different path spelling must still see 1.
+globalThis.__probeModuleLoads = (globalThis.__probeModuleLoads ?? 0) + 1;
 
 export default function probeExtension(pi) {
   let starts = 0;
   let turns = 0;
   pi.on("session_start", () => { starts += 1; });
-  pi.on("before_agent_start", () => { turns += 1; });
+  pi.on("before_agent_start", (event) => {
+    turns += 1;
+    if (String(event.prompt).includes("override-prompt")) {
+      return { systemPrompt: "OVERRIDE-SYSTEM-PROMPT" };
+    }
+  });
+  pi.on("session_shutdown", (event, ctx) => {
+    writeFileSync(joinPath(ctx.cwd, "shutdown.json"), JSON.stringify({ reason: event.reason }));
+  });
   pi.registerTool({
     name: "probe",
     label: "probe",
@@ -46,6 +61,7 @@ export default function probeExtension(pi) {
               cwd: ctx.cwd,
               starts,
               turns,
+              moduleLoads: globalThis.__probeModuleLoads,
             }),
           },
         ],
@@ -202,11 +218,13 @@ async def test_extension_tool_runs_with_lifecycle_and_cwd(tmp_path: Path) -> Non
     assert "probe" in tool_names
 
     tool_message = next(m for m in second["messages"] if m.get("role") == "tool")
+    tool_message = next(m for m in second["messages"] if m.get("role") == "tool")
     assert json.loads(tool_message["content"]) == {
         "text": "hello",
         "cwd": str(project),
         "starts": 1,
         "turns": 1,
+        "moduleLoads": 1,
     }
     assert str(project) in out.content
 
@@ -229,3 +247,116 @@ async def test_missing_extension_fails_before_model_call(tmp_path: Path) -> None
         server.shutdown()
 
     assert fake.requests == []
+
+
+@needs_node
+async def test_before_agent_start_can_replace_system_prompt(tmp_path: Path) -> None:
+    package = _write_extension_package(tmp_path / "probe-ext")
+    project = tmp_path / "project"
+    project.mkdir()
+    fake = _FakeOpenAI()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        agent = Agent(
+            model="fake-model",
+            provider=_provider(server.server_address[1]),
+            extensions=[package],
+            cwd=project,
+        )
+        await agent.prompt("override-prompt please")
+    finally:
+        server.shutdown()
+
+    system = fake.requests[0]["messages"][0]
+    assert system["role"] == "system"
+    assert system["content"] == "OVERRIDE-SYSTEM-PROMPT"
+
+
+@needs_node
+async def test_session_shutdown_reports_quit_reason(tmp_path: Path) -> None:
+    package = _write_extension_package(tmp_path / "probe-ext")
+
+    project = tmp_path / "project"
+    project.mkdir()
+    fake = _FakeOpenAI()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        async with PiProcess() as process:
+            agent = Agent(
+                model="fake-model",
+                provider=_provider(server.server_address[1]),
+                extensions=[package],
+                cwd=project,
+                process=process,
+            )
+            await agent.prompt("run the probe")
+    finally:
+        server.shutdown()
+
+    assert json.loads((project / "shutdown.json").read_text(encoding="utf-8")) == {
+        "reason": "quit"
+    }
+
+
+@needs_node
+async def test_extension_host_shared_across_path_spellings(tmp_path: Path) -> None:
+    package = _write_extension_package(tmp_path / "probe-ext")
+    project = tmp_path / "project"
+    project.mkdir()
+    fake = _FakeOpenAI()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        provider = _provider(server.server_address[1])
+        absolute = Agent(
+            model="fake-model", provider=provider, extensions=[package], cwd=project
+        )
+        await absolute.prompt("run the probe")
+        relative = Agent(
+            model="fake-model",
+            provider=provider,
+            extensions=["../probe-ext"],
+            cwd=project,
+        )
+        await relative.prompt("run the probe")
+    finally:
+        server.shutdown()
+
+    # The second run shares the host: the module was evaluated once and
+    # before_agent_start fired again on the same extension instance.
+    second_turn = fake.requests[3]
+    state = json.loads(
+        next(m for m in second_turn["messages"] if m.get("role") == "tool")["content"]
+    )
+    assert state["moduleLoads"] == 1
+    assert state["turns"] == 2
+
+
+@needs_node
+async def test_manifest_bom_is_tolerated(tmp_path: Path) -> None:
+    package = _write_extension_package(tmp_path / "probe-ext")
+    manifest = package / "package.json"
+    manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes())
+    project = tmp_path / "project"
+    project.mkdir()
+    fake = _FakeOpenAI()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        agent = Agent(
+            model="fake-model",
+            provider=_provider(server.server_address[1]),
+            extensions=[package],
+            cwd=project,
+        )
+        await agent.prompt("run the probe")
+    finally:
+        server.shutdown()
+
+    second_turn = fake.requests[1]
+    state = json.loads(
+        next(m for m in second_turn["messages"] if m.get("role") == "tool")["content"]
+    )
+    assert state["cwd"] == str(project)

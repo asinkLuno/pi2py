@@ -306,7 +306,7 @@ async function skillReadTool(skills) {
 // index.ts/index.js, or a direct entry file) register tools and lifecycle
 // hooks through pi-coding-agent's ExtensionAPI. A host owns the loaded
 // extensions, a bound ExtensionRunner and an in-memory session. Hosts live
-// for the sidecar process keyed by cwd + paths, so plugin indexes and state
+// for the sidecar process keyed by cwd + resolved entries, so plugin indexes and state
 // survive turns. Only explicitly requested extensions load — nothing is
 // auto-discovered from the user's pi config.
 
@@ -335,8 +335,14 @@ function resolveExtensionEntries(configPath, cwd) {
   }
   const manifestPath = joinPath(absolute, "package.json");
   if (existsSync(manifestPath)) {
-    const entries = JSON.parse(readFileSync(manifestPath, "utf8"))?.pi?.extensions;
-    if (Array.isArray(entries) && entries.length > 0) {
+    const text = readFileSync(manifestPath, "utf8");
+    const entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)?.pi
+      ?.extensions;
+    if (
+      Array.isArray(entries) &&
+      entries.every((entry) => typeof entry === "string") &&
+      entries.length > 0
+    ) {
       return entries.map((entry) => resolvePath(absolute, entry));
     }
   }
@@ -357,8 +363,7 @@ function activateNewExtensionTools(host) {
   }
 }
 
-async function createExtensionHost(paths, cwd) {
-  const entries = paths.flatMap((p) => resolveExtensionEntries(p, cwd));
+async function createExtensionHost(entries, cwd) {
   const [{ loadExtensions }, coding] = await Promise.all([
     loadExtensionLoader(),
     import("@earendil-works/pi-coding-agent"),
@@ -448,35 +453,48 @@ async function createExtensionHost(paths, cwd) {
   activateNewExtensionTools(host);
 
   // before_agent_start prepares plugins that register tools lazily (SDK
-  // callers); then the active extension tools are wrapped with the runner's
-  // context (cwd, session, UI) for pi-agent-core.
+  // callers) and may replace the system prompt for this run (pi's
+  // forceSystemPrompt semantics: the handler-returned prompt becomes the
+  // entire system message). Then the active extension tools are wrapped
+  // with the runner's context (cwd, session, UI) for pi-agent-core.
   host.toolsForRun = async (input) => {
-    await runner.emitBeforeAgentStart({ messageType: "user", prompt: input }, { cwd });
+    const { systemPromptOptions } = await runner.emitBeforeAgentStart(
+      { messageType: "user", prompt: input },
+      { cwd },
+    );
     activateNewExtensionTools(host);
     const registered = runner
       .getAllRegisteredTools()
       .filter(({ definition }) => host.activeTools.has(definition.name));
-    return wrapRegisteredTools(registered, runner);
+    return {
+      tools: wrapRegisteredTools(registered, runner),
+      systemPrompt: systemPromptOptions.forceSystemPrompt,
+    };
   };
   host.close = async () => {
-    await runner.emit({ type: "session_shutdown" });
-    runner.invalidate?.();
+    await runner.emit({ type: "session_shutdown", reason: "quit" });
+    runner.invalidate();
   };
   return host;
 }
 
-const extensionHosts = new Map(); // canonical {cwd, paths} -> Promise<host>
+const extensionHosts = new Map(); // canonical {cwd, entries} -> Promise<host>
 
 async function loadExtensionHost(paths, cwd) {
-  const key = canonicalJson({ cwd, paths });
-  if (!extensionHosts.has(key)) {
-    const promise = createExtensionHost(paths, cwd).catch((err) => {
+  // Resolve entries up front so equivalent path spellings (relative vs
+  // absolute, ./x vs x) share one host instead of loading the plugins twice.
+  const resolvedCwd = resolvePath(cwd);
+  const entries = paths.flatMap((p) => resolveExtensionEntries(p, resolvedCwd));
+  const key = canonicalJson({ cwd: resolvedCwd, entries });
+  let promise = extensionHosts.get(key);
+  if (!promise) {
+    promise = createExtensionHost(entries, resolvedCwd).catch((err) => {
       if (extensionHosts.get(key) === promise) extensionHosts.delete(key);
       throw err;
     });
     extensionHosts.set(key, promise);
   }
-  return extensionHosts.get(key);
+  return promise;
 }
 
 async function closeAllExtensionHosts() {
@@ -637,7 +655,7 @@ const commands = {
     // Skills ship as metadata; the bodies stay on disk and load on demand
     // through read_skill. The block below is appended to the system prompt.
     const skillsBlock = skillsPrompt(msg.skills);
-    const systemPrompt = [msg.instructions, skillsBlock].filter(Boolean).join("\n\n") || null;
+    let systemPrompt = [msg.instructions, skillsBlock].filter(Boolean).join("\n\n") || null;
 
     // MCP servers and extensions connect/load (once per process, cached)
     // before any model call, so a dead server or bad plugin fails the
@@ -659,7 +677,10 @@ const commands = {
       const host = await loadExtensionHost(msg.extensions, cwd);
       host.model = model;
       host.systemPrompt = systemPrompt ?? "";
-      const extensionTools = await host.toolsForRun(msg.input);
+      const { tools: extensionTools, systemPrompt: forcedPrompt } = await host.toolsForRun(
+        msg.input,
+      );
+      if (forcedPrompt !== undefined) systemPrompt = forcedPrompt;
       // Extensions override same-named MCP/skill tools, matching pi's registry.
       const extensionNames = new Set(extensionTools.map((tool) => tool.name));
       for (let i = tools.length - 1; i >= 0; i--) {
