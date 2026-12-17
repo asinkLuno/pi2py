@@ -95,6 +95,7 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `structured_retries` | 结构化输出解析失败后的重试次数 |
 | `skills` / `include_default_skills` | [Skills](skills.md) |
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
+| `extensions` / `cwd` | [扩展：pi 插件](extensions.md)（如 `@ff-labs/pi-fff`） |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
 | `process` | 指定一个已启动的 `PiProcess`（同样绑定当前事件循环）；不传则用共享的那个（每个事件循环一个） |
 

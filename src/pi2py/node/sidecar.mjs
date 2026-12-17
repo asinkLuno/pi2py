@@ -20,6 +20,8 @@
 //     exposes a read_skill tool serving the skill files.
 
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join as joinPath, resolve as resolvePath } from "node:path";
 
 const PROTOCOL = 1;
 const MIN_NODE = [22, 19, 0];
@@ -299,6 +301,195 @@ async function skillReadTool(skills) {
   };
 }
 
+// --- extensions ------------------------------------------------------------
+// pi plugins (packages with a `pi.extensions` manifest, a directory with
+// index.ts/index.js, or a direct entry file) register tools and lifecycle
+// hooks through pi-coding-agent's ExtensionAPI. A host owns the loaded
+// extensions, a bound ExtensionRunner and an in-memory session. Hosts live
+// for the sidecar process keyed by cwd + paths, so plugin indexes and state
+// survive turns. Only explicitly requested extensions load — nothing is
+// auto-discovered from the user's pi config.
+
+let extensionLoaderPromise;
+
+async function loadExtensionLoader() {
+  extensionLoaderPromise ??= (async () => {
+    // `loadExtensions` is exported by core/extensions but not from the
+    // package root; resolve the pinned package's own entry and load the
+    // internal module beside it.
+    const indexUrl = import.meta.resolve("@earendil-works/pi-coding-agent");
+    return import(new URL("./core/extensions/loader.js", indexUrl).href);
+  })();
+  return extensionLoaderPromise;
+}
+
+// One configured path -> entry file paths. Directories follow pi's package
+// resolution: package.json pi.extensions first, then index.ts / index.js.
+function resolveExtensionEntries(configPath, cwd) {
+  const absolute = resolvePath(cwd, configPath);
+  if (!existsSync(absolute)) {
+    throw new Error(`extension path does not exist: ${configPath}`);
+  }
+  if (!statSync(absolute).isDirectory()) {
+    return [absolute];
+  }
+  const manifestPath = joinPath(absolute, "package.json");
+  if (existsSync(manifestPath)) {
+    const entries = JSON.parse(readFileSync(manifestPath, "utf8"))?.pi?.extensions;
+    if (Array.isArray(entries) && entries.length > 0) {
+      return entries.map((entry) => resolvePath(absolute, entry));
+    }
+  }
+  for (const name of ["index.ts", "index.js"]) {
+    const candidate = joinPath(absolute, name);
+    if (existsSync(candidate)) return [candidate];
+  }
+  throw new Error(`extension directory has no pi.extensions manifest or index: ${configPath}`);
+}
+
+// Newly registered tools join the active set unless they opt out, mirroring
+// pi's registration-time activation.
+function activateNewExtensionTools(host) {
+  for (const { definition } of host.runner.getAllRegisteredTools()) {
+    if (host.knownTools.has(definition.name)) continue;
+    host.knownTools.add(definition.name);
+    if (definition.defaultActive !== false) host.activeTools.add(definition.name);
+  }
+}
+
+async function createExtensionHost(paths, cwd) {
+  const entries = paths.flatMap((p) => resolveExtensionEntries(p, cwd));
+  const [{ loadExtensions }, coding] = await Promise.all([
+    loadExtensionLoader(),
+    import("@earendil-works/pi-coding-agent"),
+  ]);
+  const { ExtensionRunner, SessionManager, createExtensionRuntime, wrapRegisteredTools } = coding;
+  const runtime = createExtensionRuntime();
+  const result = await loadExtensions(entries, cwd, undefined, runtime);
+  for (const warning of result.warnings ?? []) {
+    log(`extension warning (${warning.path}): ${warning.warning}`);
+  }
+  if (result.errors.length > 0) {
+    const detail = result.errors.map((e) => `${e.path}: ${e.error}`).join("; ");
+    throw new Error(`extension load failed: ${detail}`);
+  }
+
+  const runner = new ExtensionRunner(
+    result.extensions,
+    runtime,
+    cwd,
+    SessionManager.inMemory(cwd),
+    {
+      registerProvider() {},
+      unregisterProvider() {},
+      registerVirtualModel() {},
+      unregisterVirtualModel() {},
+    },
+  );
+  runner.onError((error) =>
+    log(`extension error (${error.extensionPath} ${error.event}): ${error.error}`),
+  );
+
+  const host = {
+    cwd,
+    runner,
+    activeTools: new Set(),
+    knownTools: new Set(),
+    model: undefined,
+    systemPrompt: "",
+  };
+  let thinkingLevel = "off";
+  runner.bindCore(
+    {
+      sendMessage() {},
+      sendUserMessage() {},
+      appendEntry() {},
+      appendUsage() {},
+      setSessionName() {},
+      getSessionName: () => undefined,
+      setLabel() {},
+      getActiveTools: () => [...host.activeTools],
+      getAllTools: () =>
+        runner.getAllRegisteredTools().map(({ definition, sourceInfo }) => ({
+          name: definition.name,
+          description: definition.description,
+          parameters: definition.parameters,
+          exposure: definition.exposure ?? "direct",
+          sourceInfo,
+        })),
+      getSettings: () => ({}),
+      setActiveTools: (names) => {
+        host.activeTools = new Set(names);
+      },
+      refreshTools: () => activateNewExtensionTools(host),
+      getCommands: () => [],
+      setModel: async () => false,
+      getThinkingLevel: () => thinkingLevel,
+      setThinkingLevel: (level) => {
+        thinkingLevel = level;
+      },
+    },
+    {
+      getModel: () => host.model,
+      getScopedModels: () => [],
+      isIdle: () => true,
+      isProjectTrusted: () => true,
+      getSignal: () => undefined,
+      abort() {},
+      hasPendingMessages: () => false,
+      shutdown() {},
+      getContextUsage: () => undefined,
+      compact() {},
+      getSystemPrompt: () => host.systemPrompt,
+    },
+  );
+  activateNewExtensionTools(host);
+  await runner.emit({ type: "session_start", reason: "startup" });
+  activateNewExtensionTools(host);
+
+  // before_agent_start prepares plugins that register tools lazily (SDK
+  // callers); then the active extension tools are wrapped with the runner's
+  // context (cwd, session, UI) for pi-agent-core.
+  host.toolsForRun = async (input) => {
+    await runner.emitBeforeAgentStart({ messageType: "user", prompt: input }, { cwd });
+    activateNewExtensionTools(host);
+    const registered = runner
+      .getAllRegisteredTools()
+      .filter(({ definition }) => host.activeTools.has(definition.name));
+    return wrapRegisteredTools(registered, runner);
+  };
+  host.close = async () => {
+    await runner.emit({ type: "session_shutdown" });
+    runner.invalidate?.();
+  };
+  return host;
+}
+
+const extensionHosts = new Map(); // canonical {cwd, paths} -> Promise<host>
+
+async function loadExtensionHost(paths, cwd) {
+  const key = canonicalJson({ cwd, paths });
+  if (!extensionHosts.has(key)) {
+    const promise = createExtensionHost(paths, cwd).catch((err) => {
+      if (extensionHosts.get(key) === promise) extensionHosts.delete(key);
+      throw err;
+    });
+    extensionHosts.set(key, promise);
+  }
+  return extensionHosts.get(key);
+}
+
+async function closeAllExtensionHosts() {
+  const hosts = Array.from(extensionHosts.values());
+  extensionHosts.clear();
+  await Promise.allSettled(
+    hosts.map(async (promise) => {
+      const host = await promise;
+      await host.close();
+    }),
+  );
+}
+
 // --- resident agents -------------------------------------------------------
 // A caller's `sessionId` names its agent here. agent.run reuses the agent
 // resident under that id (its in-memory transcript continues) and otherwise
@@ -439,13 +630,6 @@ const commands = {
       );
     }
 
-    // MCP servers connect (once per process, cached) before any model call,
-    // so a dead server fails the command without touching the provider.
-    const tools = await mcpTools(msg.mcpServers);
-    if (Array.isArray(msg.skills) && msg.skills.length > 0) {
-      tools.push(await skillReadTool(msg.skills));
-    }
-
     if (msg.thinkingLevel !== undefined && !THINKING_LEVELS.has(msg.thinkingLevel)) {
       throw new Error(`invalid thinkingLevel: ${msg.thinkingLevel}`);
     }
@@ -454,6 +638,35 @@ const commands = {
     // through read_skill. The block below is appended to the system prompt.
     const skillsBlock = skillsPrompt(msg.skills);
     const systemPrompt = [msg.instructions, skillsBlock].filter(Boolean).join("\n\n") || null;
+
+    // MCP servers and extensions connect/load (once per process, cached)
+    // before any model call, so a dead server or bad plugin fails the
+    // command without touching the provider.
+    const tools = await mcpTools(msg.mcpServers);
+    if (Array.isArray(msg.skills) && msg.skills.length > 0) {
+      tools.push(await skillReadTool(msg.skills));
+    }
+    if (msg.extensions !== undefined) {
+      if (
+        !Array.isArray(msg.extensions) ||
+        !msg.extensions.every((p) => typeof p === "string" && p)
+      ) {
+        throw new Error("extensions must be an array of non-empty path strings");
+      }
+    }
+    if (Array.isArray(msg.extensions) && msg.extensions.length > 0) {
+      const cwd = typeof msg.cwd === "string" && msg.cwd ? msg.cwd : process.cwd();
+      const host = await loadExtensionHost(msg.extensions, cwd);
+      host.model = model;
+      host.systemPrompt = systemPrompt ?? "";
+      const extensionTools = await host.toolsForRun(msg.input);
+      // Extensions override same-named MCP/skill tools, matching pi's registry.
+      const extensionNames = new Set(extensionTools.map((tool) => tool.name));
+      for (let i = tools.length - 1; i >= 0; i--) {
+        if (extensionNames.has(tools[i].name)) tools.splice(i, 1);
+      }
+      tools.push(...extensionTools);
+    }
 
     // Providers that route by conversation (opencode-go) need the session id
     // in a header; pi's own catalog wraps them the same way.
@@ -691,7 +904,7 @@ process.stdin.on("end", () => {
   const hardExit = setTimeout(() => process.exit(0), 3000);
   hardExit.unref();
   Promise.all([...chains.values(), ...detached])
-    .then(() => closeAllMcp())
+    .then(() => Promise.all([closeAllMcp(), closeAllExtensionHosts()]))
     .finally(() => process.exit(0));
 });
 

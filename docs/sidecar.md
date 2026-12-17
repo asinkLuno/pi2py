@@ -11,7 +11,7 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 | 组件 | 位置 | 职责 |
 | ----------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | sidecar 脚本 | `src/pi2py/node/sidecar.mjs`（随 wheel 分发） | Node 侧宿主：JSONL 帧解析、命令分发（按并发链）、装配 pi 的 `Agent`、转发流式 AgentEvent |
-| 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.9.1` / `pi-ai@1.9.1` 的依赖树 |
+| 依赖清单 | `src/pi2py/node/package.json` + `package-lock.json` | 锁死 `pi-agent-core@1.10.0` / `pi-ai@1.10.0` / `pi-coding-agent@1.10.0` 的依赖树 |
 | Node 发现 | `pi2py/_node.py` | 找到 ≥ 22.19.0 的 Node 运行时 |
 | 首次安装 | `pi2py/_install.py` | 拷贝 sidecar 到用户缓存并 `npm ci` |
 | 传输层（asyncio） | `pi2py/transport.py` (`PiProcess`) | 子进程生命周期 + JSONL 协议客户端：事件循环驱动 reader/stderr 任务，事件按请求 id 路由到 Future，`await request(...)` |
@@ -106,7 +106,7 @@ sequenceDiagram
 
 要点：
 
-- pi 包在 sidecar 里**懒加载**——`ping` 启动时很轻，首次 `agent.run` 才 import。
+- pi 包在 sidecar 里**懒加载**——`ping` 启动时很轻，首次 `agent.run` 才 import；扩展宿主也只在首次需要时加载。
 - provider 装配照搬 models.json 自定义条目：按 `api` 选择 `openai-completions` / `anthropic-messages` / `openai-responses` 的 API factory，`compat` 原样透传给每个模型；`sessionHeader` 指定的 header 会带上本次会话 id。
 - 命令内的异常（provider 配置错误、网络、模型报错）被 sidecar 捕获，变成 `success:false` 的响应——命令失败不会杀进程；只有 uncaughtException / unhandledRejection 才发 `fatal` 并退出。
 - **不同 session 并发，同一 session 串行**。不传 `process` 的 `Agent` 每个事件循环共用一个 `PiProcess`（`pi2py.transport.shared_process()`，首次使用时启动，随事件循环关闭而关闭）。
@@ -190,7 +190,7 @@ sequenceDiagram
 | `echo` | 回声，传输层测试 |
 | `selfcheck` | 验证 npm 安装的 pi 包真的能加载 |
 | `emit-test-event` | 发一条 `event` 记录（回显请求 `id`），测试事件分发与按 id 路由 |
-| `agent.run` | 跑一次 prompt 到结束：sidecar 按 payload 新建 pi Agent 并重放 `messages[]`。必填 `model` / `provider` / `input`；可选 `instructions` / `messages` / `sessionId`（登记常驻条目供 steer/continue 使用）、`stream`（转发流式 AgentEvent）、`thinkingLevel`、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix` / `toolTimeoutSeconds`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块） |
+| `agent.run` | 跑一次 prompt 到结束：sidecar 按 payload 新建 pi Agent 并重放 `messages[]`。必填 `model` / `provider` / `input`；可选 `instructions` / `messages` / `sessionId`（登记常驻条目供 steer/continue 使用）、`stream`（转发流式 AgentEvent）、`thinkingLevel`、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix` / `toolTimeoutSeconds`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块）、`extensions[]` + `cwd`（加载 pi 扩展插件并合并其激活的工具，见 [扩展](extensions.md)） |
 | `session.clear` | 丢弃某个 `sessionId` 的常驻条目，返回 `{cleared, dropped}`；对应 `Agent.reset()` |
 | `agent.steer` | 向某 agent 进行中的 run 注入文本（`sessionId` + `text`，`followUp` 排队到本轮结束后），不等该 run 排空 |
 | `agent.continue` | 让某 agent 继续下一轮（投递排队的 steer / follow-up，或从被打断的消息续生成），结果包与 `agent.run` 同构 |

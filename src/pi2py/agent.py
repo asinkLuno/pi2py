@@ -336,6 +336,11 @@ class Agent:
 
     ``mcp_servers`` exposes their tools to the agent.
 
+    ``extensions`` are paths to pi extension entry files or packages (with a
+    ``pi.extensions`` manifest, like ``@ff-labs/pi-fff``); the sidecar loads
+    them and exposes their active tools and lifecycle hooks. ``cwd`` is the
+    working directory those tools see (default: the current directory).
+
     ``run_timeout`` (seconds, > 0) arms a sidecar watchdog that aborts a hung
     turn — a wedged stream cannot block the caller forever.
 
@@ -360,6 +365,8 @@ class Agent:
         skills: Sequence[str | Path] | None = None,
         include_default_skills: bool = False,
         mcp_servers: Sequence[McpServer] | None = None,
+        extensions: Sequence[str | Path] | None = None,
+        cwd: str | Path | None = None,
         thinking_level: ThinkingLevel | None = None,
         run_timeout: float | None = None,
         structured_retries: int = _DEFAULT_STRUCTURED_RETRIES,
@@ -377,7 +384,13 @@ class Agent:
             instructions if isinstance(instructions, str) else "\n".join(instructions or [])
         ) or None
         self._payload = _agent_payload(
-            resolved, run_timeout, thinking_level, mcp_servers, self._skills
+            resolved,
+            run_timeout,
+            thinking_level,
+            mcp_servers,
+            self._skills,
+            extensions,
+            cwd,
         )
         self._run_timeout = run_timeout
         self._structured_retries = structured_retries
@@ -625,6 +638,8 @@ def _agent_payload(
     thinking_level: ThinkingLevel | None,
     mcp_servers: Sequence[McpServer] | None,
     skills: Sequence[Skill],
+    extensions: Sequence[str | Path] | None,
+    cwd: str | Path | None,
 ) -> dict[str, Any]:
     """The agent config every turn sends: the model plus the optional extras."""
     payload = resolved.payload()
@@ -636,6 +651,21 @@ def _agent_payload(
         payload["mcpServers"] = [s.payload() for s in mcp_servers]
     if skills:
         payload["skills"] = [s.payload() for s in skills]
+    payload.update(_extension_payload(extensions, cwd))
+    return payload
+
+
+def _extension_payload(
+    extensions: Sequence[str | Path] | None, cwd: str | Path | None
+) -> dict[str, Any]:
+    """The sidecar wire fields for pi extensions and their working directory."""
+    payload: dict[str, Any] = {}
+    if extensions:
+        payload["extensions"] = [str(Path(p).expanduser()) for p in extensions]
+    if cwd is not None:
+        payload["cwd"] = str(Path(cwd).expanduser())
+    elif extensions:
+        payload["cwd"] = str(Path.cwd())
     return payload
 
 
