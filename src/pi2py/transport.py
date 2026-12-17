@@ -26,7 +26,7 @@ import logging
 import os
 import weakref
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -41,6 +41,18 @@ RecordHandler = Callable[[str, Record], object]
 _STARTUP_TIMEOUT = 15.0
 _CLOSE_TIMEOUT = 5.0
 _PROTOCOL = 1
+
+
+async def _iter_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
+    """Yield lines of any length without StreamReader's per-line limit."""
+    buffer = bytearray()
+    while chunk := await stream.read(65536):
+        buffer.extend(chunk)
+        while (i := buffer.find(b"\n")) != -1:
+            yield bytes(buffer[:i])
+            del buffer[: i + 1]
+    if buffer:
+        yield bytes(buffer)
 
 
 class PiProcessError(Exception):
@@ -319,13 +331,10 @@ class PiProcess:
 
     async def _reader_loop(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stdout is not None
-        # StreamReader.readline splits on \n only (never U+2028/U+2029),
-        # matching the sidecar's framing rules.
+        # Read raw chunks instead of StreamReader.readline: the default 64 KiB
+        # line limit breaks on large tool results (e.g. a whole glossary).
         try:
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
-                    break
+            async for line in _iter_lines(proc.stdout):
                 text = line.decode("utf-8", errors="replace").strip()
                 if not text:
                     continue
@@ -347,10 +356,7 @@ class PiProcess:
 
     async def _stderr_loop(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stderr is not None
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                break
+        async for line in _iter_lines(proc.stderr):
             self._stderr_lines.append(line.decode("utf-8", errors="replace").rstrip("\n"))
 
     def _dispatch(self, record: Record) -> None:

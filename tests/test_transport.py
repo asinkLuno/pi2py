@@ -62,6 +62,14 @@ async def test_event_forwarding() -> None:
         assert events[0]["n"] == 7
 
 
+async def test_large_record_does_not_break_reader() -> None:
+    big = "x" * 200_000
+    async with PiProcess() as process:
+        data = await process.request("echo", {"payload": {"text": big}})
+        assert data["echo"] == {"text": big}
+        assert (await process.request("ping"))["pong"] is True
+
+
 async def test_close_kills_process() -> None:
     process = PiProcess()
     await process.start()

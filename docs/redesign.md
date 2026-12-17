@@ -117,7 +117,7 @@ result = h.run()
 - 连线使用 `h.edge_from(...).to(...)`、`h.match(type)`、`h.start_node` / `h.end_node`、`h.node(id)`。
 - `NodeContext`：`state`、`inputs`、`run_id`、`seq`、`usage`、`emit()`、`ask()`（协程）。`ask` 支持 `model`、`output`、`provider`、`instructions`、`thinking_level`、`skills`、`session`；配置优先级为 调用处 > `[nodes.<id>]` > 全局默认，缺模型时抛 `HarnessError`。
 - `session=True` 按 `(run_id, node_id)` 复用 `Agent`，只在同一个 run 内共享多轮上下文；不同的 run 各自新建会话。
-- `h.run()` 是协程，返回 `Run`；`h.serve()` 起本地 UI；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
+- `h.run()` 是协程，返回 `Run`；`h.on_event` 接收 `attempt_started` / `attempt_messages` / `attempt_finished` / `attempt_event` / `run_finished` 事件。
 - 同一 harness 的节点共享一个 sidecar 进程，`await h.aclose()` 关闭该进程。
 
 ## 6. 配置（`pi2py.harness.config`）

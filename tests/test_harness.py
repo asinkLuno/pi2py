@@ -1,7 +1,6 @@
-"""Harness end to end against a scripted sidecar: attempts, failure, events, the web UI."""
+"""Harness end to end against a scripted sidecar: attempts, failure, events."""
 
 import json
-import urllib.request
 from typing import Any
 lazy from pathlib import Path
 
@@ -243,40 +242,6 @@ async def test_events_report_every_attempt_and_the_run(h: Harness[State, str, st
     assert (events[0]["run_id"], events[0]["seq"]) == (1, 1)
     assert events[2]["error"] == "ValueError: nope"
     assert events[-1]["output"] == "ok"
-
-
-async def test_serve_exposes_graph_runs_and_events(h: Harness[State, str, str]) -> None:
-    h._process = ScriptedProcess(lambda p: f"done {p['input']}")
-    work = h.ai("work", "do {inputs}")
-    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
-    await h.run("x")
-
-    with h.serve() as (url, events):
-        assert url.startswith("http://127.0.0.1:")
-
-        def get(path: str) -> Any:
-            with urllib.request.urlopen(url + path, timeout=5) as resp:
-                return json.load(resp)
-
-        assert get("/api/graph") == {"name": "essay", "mermaid": h.render(), "nodes": ["work"]}
-        (run,) = get("/api/runs")
-        assert (run["id"], run["status"]) == (1, "completed")
-        assert [(a["node_id"], a["status"], a["output"]) for a in run["attempts"]] == [
-            ("work", "completed", "done do x")
-        ]
-        with pytest.raises(Exception, match="404"):  # urllib raises HTTPError itself
-            get("/api/nothing")
-
-        await h.run("y")
-        live = [events.get(timeout=5) for _ in range(3)]
-        assert [(e["type"], e.get("node_id")) for e in live] == [
-            ("attempt_started", "work"),
-            ("attempt_finished", "work"),
-            ("run_finished", None),
-        ]
-
-        page = urllib.request.urlopen(url + "/", timeout=5).read()  # noqa: ASYNC210
-        assert b'<div id="root">' in page
 
 
 def _streamed_events() -> list[dict[str, Any]]:

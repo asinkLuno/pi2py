@@ -1,6 +1,6 @@
-# Harness：图编排与可视化
+# Harness：图编排
 
-`pi2py.harness` 用 [pydantic-graph](https://ai.pydantic.dev/kb/agents/graph/) 2.x 把多个节点编成一张图：节点可以是 **AI 节点**（一个 prompt + 模型），也可以是 **函数节点**（你自己的 Python）。每次执行（run）连同每个节点的输入、输出、模型、token 用量都留在内存里（`h.runs()`），`h.serve()` 把它们画成一张会实时高亮运行节点的图。
+`pi2py.harness` 用 [pydantic-graph](https://ai.pydantic.dev/kb/agents/graph/) 2.x 把多个节点编成一张图：节点可以是 **AI 节点**（一个 prompt + 模型），也可以是 **函数节点**（你自己的 Python）。每次执行（run）连同每个节点的输入、输出、模型、token 用量都留在内存里（`h.runs()`）。
 
 ```bash
 uv run python examples/harness_demo.py
@@ -49,7 +49,7 @@ print(result.output)
 
 ## 在函数节点里调模型
 
-函数节点里也能调模型，这次调用同样被记录（用量累加到当前节点，消息实时推送到网页端）：
+函数节点里也能调模型，这次调用同样被记录（用量累加到当前节点，消息实时推送到 `h.on_event`）：
 
 ```python
 @h.step
@@ -65,7 +65,7 @@ async def score(ctx: NodeContext[State]) -> int:
 
 `ctx.ask(…)` 是协程，只能在 `async` 函数节点里 `await`。模型按 **调用处参数 > `[nodes.<id>]` 的设置 > 全局默认** 解析；三处都没有时抛 `HarnessError`。
 
-`ctx.emit({...})` 向 `h.on_event` 和网页端发一条进度事件。
+`ctx.emit({...})` 向 `h.on_event` 发一条进度事件。
 
 ## 配置（pydantic-settings）
 
@@ -109,7 +109,7 @@ tool_prefix = "browser"
 ## 运行记录
 
 ```python
-h.runs()      # 所有 run：id、状态、输出、错误、每次尝试
+h.runs()  # 所有 run：id、状态、输出、错误、每次尝试
 run.attempts  # 一次 run 里的每次节点尝试（按 seq）：节点、状态、输入、输出、模型、用量、耗时
 ```
 
@@ -117,7 +117,7 @@ run.attempts  # 一次 run 里的每次节点尝试（按 seq）：节点、状�
 
 ## 节点缓存
 
-给 `Harness` 传 `cache=`，节点就按 **节点 id、输入、状态、模型** 命中缓存：命中时不执行节点、不调模型，这次尝试记为 `skipped`，终端打印 `· draft skipped (cache)`，网页端显示为灰色。缓存怎么存由你决定，实现 `load` / `save` 两个方法（`Cache` 协议）即可：
+给 `Harness` 传 `cache=`，节点就按 **节点 id、输入、状态、模型** 命中缓存：命中时不执行节点、不调模型，这次尝试记为 `skipped`，终端打印 `· draft skipped (cache)`。缓存怎么存由你决定，实现 `load` / `save` 两个方法（`Cache` 协议）即可：
 
 ```python
 import json
@@ -146,35 +146,19 @@ h = Harness(state_type=State, output_type=str, cache=FileCache(Path(".cache")))
 
 完整示例见 `examples/harness_demo.py`。
 
-## 可视化
+## 事件订阅
 
-```python
-srv = h.serve(port=8765)  # 或 with h.serve() as (url, events): …，port=0 取空闲端口
-print(srv.url)  # 浏览器打开：图 + 当前 run 的节点尝试 + 历史 run
-```
-
-页面把 `h.render()` 的 mermaid 图画出来：运行中的节点高亮为蓝色，完成的为绿色，失败的为红色；右侧是节点尝试（状态、模型、用量、耗时）和运行记录，通过 `/api/events`（SSE）实时刷新。历史 run 可以在页面上切换。
-
-点击图里的节点（或节点尝试表的一行，或直接打开 `#<节点 id>`）会在右侧显示该节点最近一次尝试的消息：思考过程折叠、正文按 markdown 渲染、每次工具调用的参数和结果（长结果折叠），运行中的节点实时流式输出。
-
-页面是 `ui/` 下的 React + Ant Design + mermaid.js 应用，构建产物随仓库和 wheel 分发，`h.serve()` 开箱即用；只有改动 `ui/` 时才需要重新构建：
-
-```bash
-cd ui && yarn && yarn build      # 输出到 src/pi2py/harness/ui/dist
-cd ui && yarn dev                # 开发时热更新，/api 代理到 127.0.0.1:8765
-```
-
-不想用网页也可以直接拿数据：`/api/graph`、`/api/runs`（每个 run 带它的 `attempts`）、`/api/events`。或者在 Python 里设置 `h.on_event = callback`，回调收到 `attempt_started` / `attempt_messages` / `attempt_finished` / `run_finished` 字典。
+在 Python 里设置 `h.on_event = callback`，回调收到 `attempt_started` / `attempt_messages` / `attempt_finished` / `run_finished` 字典。
 
 ### 消息记录与终端输出
 
-AI 节点默认以流式方式调用模型，整理后的消息（去掉签名等细节）作为 `attempt_messages` 事件实时推送，网页端据此还原对话；`ask(..., output=Schema)` 需要结构化输出时走非流式调用，消息同样推送。函数节点没有消息，只有输入和输出。
+AI 节点默认以流式方式调用模型，整理后的消息（去掉签名等细节）作为 `attempt_messages` 事件实时推送；`ask(..., output=Schema)` 需要结构化输出时走非流式调用，消息同样推送。函数节点没有消息，只有输入和输出。
 
 ```python
 await h.run(verbose=True)  # 终端里逐步打印：节点开始、思考、正文、工具调用与结果、节点完成
 ```
 
-`verbose` 只影响这一次 run；不传时终端保持安静，网页端仍能实时看到。
+`verbose` 只影响这一次 run；不传时终端保持安静。
 
 ## 限制
 

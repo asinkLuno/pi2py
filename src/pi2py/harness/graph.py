@@ -19,7 +19,7 @@ and every execution is an attempt.
 
     result = await h.run(state=State(topic="graphs"))
 
-Each run is kept in memory with its attempts (``h.runs()``, ``h.serve()``); the
+Each run is kept in memory with its attempts (``h.runs()``); the
 harness stores nothing on disk unless you hand it a :class:`Cache`, which lets a
 node whose node id, inputs, state and model were all seen before be skipped.
 """
@@ -46,7 +46,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pi2py.config import ThinkingLevel
-    from pi2py.harness.server import HarnessServer
     from pi2py.model import Provider
 
 __all__ = ("Attempt", "Cache", "Harness", "HarnessError", "NodeContext", "NodeKey", "Run", "Usage")
@@ -257,7 +256,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     ) -> None:
         """``cache`` short-circuits a node whose :class:`NodeKey` was saved before (the
         attempt is then recorded as ``skipped``); ``on_event`` receives a dict for every
-        attempt start/finish and run finish (see :meth:`serve`)."""
+        attempt start/finish and run finish."""
         self.name = name
         self.on_event = on_event
         self._cache = cache
@@ -419,15 +418,6 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     def node_ids(self) -> list[str]:
         """Every registered node id, in definition order."""
         return list(self._steps)
-
-    def serve(self, *, port: int = 0) -> HarnessServer:
-        """Serve the local UI (graph, runs, live node highlight) on ``http://127.0.0.1:<port>``.
-
-        ``with h.serve() as (url, events): …``; ``port=0`` picks a free port.
-        """
-        from pi2py.harness.server import HarnessServer  # the UI server is an optional stop
-
-        return HarnessServer(self, port=port)
 
     def render(self) -> str:
         """Mermaid diagram of the graph."""

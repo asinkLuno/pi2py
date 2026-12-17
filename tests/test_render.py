@@ -98,6 +98,50 @@ def test_live_path_on_forced_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "let me think" in out  # visible in live frames while streaming
 
 
+def test_tool_lines_print() -> None:
+    console, buf = make_console()
+    printer = RunPrinter(console=console)
+    feed(
+        printer,
+        [
+            run_event({"type": "tool_execution_start", "toolName": "slow_tool", "args": {"n": 8}}),
+            run_event(
+                {
+                    "type": "tool_execution_end",
+                    "toolName": "slow_tool",
+                    "result": "ok",
+                    "isError": False,
+                    "durationMs": 8000,
+                }
+            ),
+            run_event(
+                {
+                    "type": "tool_execution_end",
+                    "toolName": "boom",
+                    "result": "kaputt",
+                    "isError": True,
+                    "durationMs": 12,
+                }
+            ),
+        ],
+    )
+    out = buf.getvalue()
+    assert "slow_tool" in out
+    assert '"n": 8' in out
+    assert "✓ slow_tool · 8.0s" in out
+    assert "✗ boom" in out
+    assert "kaputt" in out
+
+
+def test_tool_args_truncated() -> None:
+    console, buf = make_console()
+    printer = RunPrinter(console=console)
+    printer.handle(run_event({"type": "tool_execution_start", "toolName": "t", "args": "x" * 500}))
+    out = buf.getvalue()
+    assert out.count("x") == 118
+    assert "…" in out
+
+
 def test_run_event_accessors() -> None:
     text_update = run_event(
         {
