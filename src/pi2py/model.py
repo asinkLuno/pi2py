@@ -93,7 +93,8 @@ class Provider(BaseModel):
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
-    id: str
+    id: str | None = None
+    """Provider id; pi's ``models.json`` omits it — it defaults to the registry key."""
     name: str | None = None
     base_url: str = Field(alias="baseUrl")
     """Endpoint the sidecar sends every model request to; required."""
@@ -196,6 +197,8 @@ class ModelRegistry:
         self.providers: dict[str, Provider] = {}
         for key, value in providers.items():
             provider = value if isinstance(value, Provider) else Provider.model_validate(value)
+            if provider.id is None:
+                provider = provider.model_copy(update={"id": key})
             if provider.id != key:
                 raise ModelResolutionError(f"provider keyed {key!r} has id {provider.id!r}")
             self.providers[provider.id] = provider
@@ -224,6 +227,8 @@ class ModelRegistry:
         validated = (
             provider if isinstance(provider, Provider) else Provider.model_validate(provider)
         )
+        if validated.id is None:
+            raise ModelResolutionError("a registered provider must declare its id")
         self.providers[validated.id] = validated
 
     def resolve(self, spec: str | ModelRef) -> ResolvedModel:
