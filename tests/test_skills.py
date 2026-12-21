@@ -6,14 +6,16 @@ turn 1 must carry the <available_skills> system block and the read_skill
 tool; the model calls read_skill; turn 2 answers from the tool result.
 """
 
-import json
 import os
 import shutil
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+from conftest import FakeOpenAI
 
 from pi2py import Agent, Skill, default_skill_dirs, load_skill, load_skills
 
@@ -248,7 +250,12 @@ def test_agent_ships_skill_metadata_not_the_body(tmp_path: Path) -> None:
         "Remove AI-sounding writing.",
         body="Rewrite the text naturally.",
     )
-    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://x.example"}, instructions="Base.", skills=[root])
+    agent = Agent(
+        model="m",
+        provider={"id": "p", "baseUrl": "https://x.example"},
+        instructions="Base.",
+        skills=[root],
+    )
     assert agent._instructions == "Base."
     assert agent._payload["skills"] == [
         {
@@ -272,7 +279,9 @@ async def test_skill_argument_injects_for_one_prompt_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "SKILL.md").write_text("---\nname: s\n---\n\nSkill body.", encoding="utf-8")
-    agent = Agent(model="m", provider={"id": "p", "baseUrl": "https://x.example"}, instructions="Base.")
+    agent = Agent(
+        model="m", provider={"id": "p", "baseUrl": "https://x.example"}, instructions="Base."
+    )
 
     captured: list[dict] = []
 
@@ -300,79 +309,15 @@ async def test_skill_argument_injects_for_one_prompt_only(
 # --- end-to-end: real sidecar, fake OpenAI endpoint --------------------------
 
 
-class _FakeOpenAI:
-    """Scripted OpenAI-compatible chat-completions SSE endpoint.
+def _read_skill_script(skill_file: Path) -> Callable[[dict], list[dict]]:
+    """Turn 1: emit a read_skill tool call for the skill file. Turn 2: answer."""
 
-    Turn 1 (messages contain no tool result): emit a read_skill tool call
-    for the skill file. Turn 2: answer from the (asserted) tool result.
-    Every request body is kept for assertions.
-    """
+    def script(body: dict) -> list[dict]:
+        if FakeOpenAI.tool_results(body):
+            return FakeOpenAI.text("skill body loaded")
+        return FakeOpenAI.tool_call("call_1", "read_skill", {"path": str(skill_file)})
 
-    def __init__(self, skill_file: Path) -> None:
-        self.skill_file = skill_file
-        self.requests: list[dict] = []
-
-    def handler(self) -> type[BaseHTTPRequestHandler]:
-        fake = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length))
-                fake.requests.append(body)
-                chunks = fake._script(body)
-                payload = (
-                    b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in chunks)
-                    + b"data: [DONE]\n\n"
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, format: str, *args: object) -> None:
-                pass
-
-        return Handler
-
-    def _script(self, body: dict) -> list[dict]:
-        if any(m.get("role") == "tool" for m in body.get("messages", [])):
-            return [
-                {
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"role": "assistant", "content": "skill body loaded"},
-                            "finish_reason": None,
-                        }
-                    ]
-                },
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-            ]
-        args = json.dumps({"path": str(self.skill_file)})
-        return [
-            {
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "call_1",
-                                    "type": "function",
-                                    "function": {"name": "read_skill", "arguments": args},
-                                }
-                            ],
-                        },
-                        "finish_reason": None,
-                    }
-                ]
-            },
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
-        ]
+    return script
 
 
 @needs_node
@@ -386,38 +331,18 @@ async def test_native_skills_end_to_end(tmp_path: Path) -> None:
         body="Rewrite the text naturally.",
     )
 
-    fake = _FakeOpenAI(skill_dir / "SKILL.md")
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_read_skill_script(skill_dir / "SKILL.md"))
     try:
-        provider = {
-            "id": "fake",
-            "name": "Fake",
-            "baseUrl": f"http://127.0.0.1:{server.server_address[1]}",
-            "api": "openai-completions",
-            "apiKey": "test-key",
-            "models": [
-                {
-                    "id": "fake-model",
-                    "name": "Fake Model",
-                    "reasoning": False,
-                    "input": ["text"],
-                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                    "contextWindow": 128000,
-                    "maxTokens": 4096,
-                }
-            ],
-        }
         agent = Agent(
             model="fake-model",
-            provider=provider,
+            provider=fake.provider(),
             instructions="Be terse.",
             skills=[skill_dir],
         )
         out = await agent.prompt("polish this text")
         assert out.content == "skill body loaded"
     finally:
-        server.shutdown()
+        fake.close()
 
     # Turn 1: system prompt carries the available_skills block, and the
     # read_skill tool is declared alongside it.

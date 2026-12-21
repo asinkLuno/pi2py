@@ -9,11 +9,10 @@ turn 1 calls its tool, turn 2 sees the tool result.
 import json
 import os
 import shutil
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from conftest import FakeOpenAI
 
 from pi2py import Agent, PiProcess, SidecarCommandError
 
@@ -69,99 +68,12 @@ export default function probeExtension(pi) {
 """
 
 
-def _provider(port: int) -> dict:
-    return {
-        "id": "fake",
-        "name": "Fake",
-        "baseUrl": f"http://127.0.0.1:{port}",
-        "api": "openai-completions",
-        "apiKey": "test-key",
-        "models": [
-            {
-                "id": "fake-model",
-                "name": "Fake Model",
-                "reasoning": False,
-                "input": ["text"],
-                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                "contextWindow": 128000,
-                "maxTokens": 4096,
-            }
-        ],
-    }
-
-
-class _FakeOpenAI:
+def _probe_script(body: dict) -> list[dict]:
     """Turn 1 calls the extension's ``probe`` tool; turn 2 echoes the result."""
-
-    def __init__(self) -> None:
-        self.requests: list[dict] = []
-
-    def handler(self) -> type[BaseHTTPRequestHandler]:
-        fake = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length))
-                fake.requests.append(body)
-                chunks = fake._script(body)
-                payload = (
-                    b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in chunks)
-                    + b"data: [DONE]\n\n"
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, format: str, *args: object) -> None:
-                pass
-
-        return Handler
-
-    @staticmethod
-    def _script(body: dict) -> list[dict]:
-        tool_results = [m["content"] for m in body.get("messages", []) if m.get("role") == "tool"]
-        if not tool_results:
-            arguments = json.dumps({"text": "hello"})
-            return [
-                {
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {
-                                "role": "assistant",
-                                "tool_calls": [
-                                    {
-                                        "index": 0,
-                                        "id": "call_probe",
-                                        "type": "function",
-                                        "function": {"name": "probe", "arguments": arguments},
-                                    }
-                                ],
-                            },
-                            "finish_reason": None,
-                        }
-                    ]
-                },
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
-            ]
-        return [
-            {
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "content": f"extension answered: {tool_results[0]}",
-                        },
-                        "finish_reason": None,
-                    }
-                ]
-            },
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-        ]
+    results = FakeOpenAI.tool_results(body)
+    if results:
+        return FakeOpenAI.text(f"extension answered: {results[0]}")
+    return FakeOpenAI.tool_call("call_probe", "probe", {"text": "hello"})
 
 
 def _write_extension_package(root: Path) -> Path:
@@ -183,7 +95,10 @@ def _write_extension_package(root: Path) -> Path:
 def test_agent_payload_carries_extensions_and_cwd(tmp_path: Path) -> None:
     extension = tmp_path / "ext.ts"
     agent = Agent(
-        model="m", provider={"id": "p", "baseUrl": "https://p.test/v1"}, extensions=[extension], cwd=tmp_path
+        model="m",
+        provider={"id": "p", "baseUrl": "https://p.test/v1"},
+        extensions=[extension],
+        cwd=tmp_path,
     )
     assert agent._payload["extensions"] == [str(extension)]
     assert agent._payload["cwd"] == str(tmp_path)
@@ -201,19 +116,17 @@ async def test_extension_tool_runs_with_lifecycle_and_cwd(tmp_path: Path) -> Non
     package = _write_extension_package(tmp_path / "probe-ext")
     project = tmp_path / "project"
     project.mkdir()
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
         agent = Agent(
             model="fake-model",
-            provider=_provider(server.server_address[1]),
+            provider=fake.provider(),
             extensions=[package],
             cwd=project,
         )
         out = await agent.prompt("run the probe")
     finally:
-        server.shutdown()
+        fake.close()
 
     first, second = fake.requests
     tool_names = {t["function"]["name"] for t in first.get("tools", [])}
@@ -233,20 +146,18 @@ async def test_extension_tool_runs_with_lifecycle_and_cwd(tmp_path: Path) -> Non
 
 @needs_node
 async def test_missing_extension_fails_before_model_call(tmp_path: Path) -> None:
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
         agent = Agent(
             model="fake-model",
-            provider=_provider(server.server_address[1]),
+            provider=fake.provider(),
             extensions=[tmp_path / "missing.ts"],
             cwd=tmp_path,
         )
         with pytest.raises(SidecarCommandError, match=r"missing\.ts"):
             await agent.prompt("hi")
     finally:
-        server.shutdown()
+        fake.close()
 
     assert fake.requests == []
 
@@ -256,19 +167,17 @@ async def test_before_agent_start_can_replace_system_prompt(tmp_path: Path) -> N
     package = _write_extension_package(tmp_path / "probe-ext")
     project = tmp_path / "project"
     project.mkdir()
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
         agent = Agent(
             model="fake-model",
-            provider=_provider(server.server_address[1]),
+            provider=fake.provider(),
             extensions=[package],
             cwd=project,
         )
         await agent.prompt("override-prompt please")
     finally:
-        server.shutdown()
+        fake.close()
 
     system = fake.requests[0]["messages"][0]
     assert system["role"] == "system"
@@ -281,25 +190,21 @@ async def test_session_shutdown_reports_quit_reason(tmp_path: Path) -> None:
 
     project = tmp_path / "project"
     project.mkdir()
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
         async with PiProcess() as process:
             agent = Agent(
                 model="fake-model",
-                provider=_provider(server.server_address[1]),
+                provider=fake.provider(),
                 extensions=[package],
                 cwd=project,
                 process=process,
             )
             await agent.prompt("run the probe")
     finally:
-        server.shutdown()
+        fake.close()
 
-    assert json.loads((project / "shutdown.json").read_text(encoding="utf-8")) == {
-        "reason": "quit"
-    }
+    assert json.loads((project / "shutdown.json").read_text(encoding="utf-8")) == {"reason": "quit"}
 
 
 @needs_node
@@ -307,14 +212,10 @@ async def test_extension_host_shared_across_path_spellings(tmp_path: Path) -> No
     package = _write_extension_package(tmp_path / "probe-ext")
     project = tmp_path / "project"
     project.mkdir()
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
-        provider = _provider(server.server_address[1])
-        absolute = Agent(
-            model="fake-model", provider=provider, extensions=[package], cwd=project
-        )
+        provider = fake.provider()
+        absolute = Agent(model="fake-model", provider=provider, extensions=[package], cwd=project)
         await absolute.prompt("run the probe")
         relative = Agent(
             model="fake-model",
@@ -324,7 +225,7 @@ async def test_extension_host_shared_across_path_spellings(tmp_path: Path) -> No
         )
         await relative.prompt("run the probe")
     finally:
-        server.shutdown()
+        fake.close()
 
     # The second run shares the host: the module was evaluated once and
     # before_agent_start fired again on the same extension instance.
@@ -343,19 +244,17 @@ async def test_manifest_bom_is_tolerated(tmp_path: Path) -> None:
     manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes())
     project = tmp_path / "project"
     project.mkdir()
-    fake = _FakeOpenAI()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake = FakeOpenAI(_probe_script)
     try:
         agent = Agent(
             model="fake-model",
-            provider=_provider(server.server_address[1]),
+            provider=fake.provider(),
             extensions=[package],
             cwd=project,
         )
         await agent.prompt("run the probe")
     finally:
-        server.shutdown()
+        fake.close()
 
     second_turn = fake.requests[1]
     state = json.loads(
