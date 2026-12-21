@@ -45,7 +45,10 @@ def test_provider_accepts_models_json_shape_and_emits_sidecar_payload(
     assert payload["id"] == "acme"
     assert payload["baseUrl"] == "https://acme.test/v1"
     assert payload["apiKey"] == "sk-1"
-    assert payload["models"][0] == {"id": "m-small"}
+    assert payload["models"][0] == {
+        "id": "m-small",
+        "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0},
+    }
     assert "sessionHeader" not in payload
 
 

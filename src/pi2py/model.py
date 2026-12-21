@@ -75,17 +75,35 @@ def expand_env(value: Any) -> Any:
     return expanded
 
 
+class ModelCost(BaseModel):
+    """Per-million-token rates, matching pi-ai's ``ModelCost``; unknown pricing is free."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    input: float = 0.0
+    output: float = 0.0
+    cache_read: float = Field(default=0.0, alias="cacheRead")
+    cache_write: float = Field(default=0.0, alias="cacheWrite")
+
+    def payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True)
+
+
 class ModelInfo(BaseModel):
     """One model entry; pi's catalog fields beyond ``id`` pass through."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     id: str
     reasoning: bool = False
+    cost: ModelCost = Field(default_factory=ModelCost)
+    """pi-ai crashes without it when computing usage; an entry without pricing costs nothing."""
 
     def payload(self) -> dict[str, Any]:
-        """Only what was declared, so an unlisted model adds nothing to the sidecar config."""
-        return self.model_dump(exclude_unset=True)
+        """What was declared plus the guaranteed ``cost``; extras pass through untouched."""
+        data = self.model_dump(exclude_unset=True)
+        data["cost"] = self.cost.payload()
+        return data
 
 
 class Provider(BaseModel):
