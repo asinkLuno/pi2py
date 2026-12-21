@@ -98,7 +98,7 @@ async def test_agent_recovers_after_initial_start_failure(
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     assert REAL_SIDECAR.is_dir()
@@ -157,7 +157,7 @@ async def test_timeout_sends_abort_and_drops_stale_events(tmp_path: Path) -> Non
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     global_events: list[dict] = []
@@ -190,7 +190,7 @@ async def test_concurrent_close_and_request_never_raises_value_error(tmp_path: P
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     unexpected: list[BaseException] = []
@@ -296,7 +296,7 @@ async def test_cancelled_request_cleans_up_and_late_response_is_dropped(
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     async with PiProcess(sidecar_dir=tmp_path) as proc:

@@ -27,6 +27,7 @@ from pi2py import Agent, Reply
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from pi2py.tools import Toolset
     from pi2py.transport import Record
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
@@ -40,9 +41,13 @@ class _RecordingProcess:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.started = False
         self.closed = False
+        self.bound: dict[str, Toolset] = {}
 
     async def start(self) -> None:
         self.started = True
+
+    def bind_tools(self, scope: str, tools: Toolset) -> None:
+        self.bound[scope] = tools
 
     async def request(
         self,

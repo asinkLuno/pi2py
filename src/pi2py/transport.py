@@ -14,6 +14,9 @@ top of it. Protocol rules (mirroring pi's own RPC mode):
   pending request's ``id`` go to that request's ``on_event`` callback
   (see :meth:`PiProcess.request`), the rest to the ``on_event`` constructor
   callback; both may be plain functions or coroutines
+- ``tool_call`` records are the sidecar asking *this* process to run an
+  agent's inline tool (see :meth:`PiProcess.bind_tools`); the answer is a
+  ``response`` record echoing the call id
 - closing stdin (``close()``) asks the sidecar to exit gracefully; a
   ``timeout`` sends an out-of-band ``abort`` for that request's id
 """
@@ -32,6 +35,7 @@ from typing import Protocol, Self
 
 from pi2py._install import ensure_sidecar
 from pi2py._node import find_node
+from pi2py.tools import Toolset, call_tool
 
 Record = dict[str, object]
 EventHandler = Callable[[Record], object]
@@ -41,7 +45,7 @@ RecordHandler = Callable[[str, Record], object]
 _STARTUP_TIMEOUT = 15.0
 _CLOSE_TIMEOUT = 5.0
 _STDERR_DRAIN_TIMEOUT = 1.0
-_PROTOCOL = 1
+_PROTOCOL = 2
 
 
 async def _iter_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
@@ -83,6 +87,10 @@ class ProcessHandle(Protocol):
     ) -> Record: ...
 
     async def close(self) -> None: ...
+
+    def bind_tools(self, scope: str, tools: Toolset) -> None: ...
+
+    """Route ``tool_call`` records carrying ``scope`` to ``tools`` (see :mod:`pi2py.tools`)."""
 
 
 class _Pending:
@@ -128,6 +136,8 @@ class PiProcess:
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._pending: dict[str, _Pending] = {}
+        # scope -> Toolset, held weakly: the agent that owns the tools keeps them alive
+        self._tool_scopes: weakref.WeakValueDictionary[str, Toolset] = weakref.WeakValueDictionary()
         self._timed_out_ids: deque[str] = deque(maxlen=256)
         self._next_id = 0
         self._started = asyncio.Event()
@@ -168,9 +178,7 @@ class PiProcess:
         node = self._node_path or await asyncio.to_thread(find_node)
         if os.sep in node:
             node = await asyncio.to_thread(os.path.abspath, node)
-        sidecar_dir = (
-            self._sidecar_dir or await asyncio.to_thread(ensure_sidecar)
-        ).resolve()
+        sidecar_dir = (self._sidecar_dir or await asyncio.to_thread(ensure_sidecar)).resolve()
         script = sidecar_dir / "sidecar.mjs"
         if not script.is_file():
             raise PiProcessError(f"sidecar script not found: {script}")
@@ -274,6 +282,25 @@ class PiProcess:
         if exc is not None:
             raise exc
         return pending.future.result() or {}
+
+    def bind_tools(self, scope: str, tools: Toolset) -> None:
+        """Make ``tool_call`` records carrying ``scope`` run ``tools``'s functions here."""
+        self._tool_scopes[scope] = tools
+
+    async def _answer_tool_call(self, record: Record) -> None:
+        """Run the requested tool and answer with a ``response`` echoing the call id."""
+        reply: Record = {"type": "response", "id": record.get("id")}
+        scope, name, args = record.get("scope"), record.get("name"), record.get("args")
+        toolset = self._tool_scopes.get(scope) if isinstance(scope, str) else None
+        fn = toolset.get(name) if toolset is not None else None
+        if fn is None:
+            reply["success"] = False
+            reply["error"] = f"no tool {name!r} bound for scope {scope!r}"
+        else:
+            reply["success"] = True
+            reply["data"] = await call_tool(fn, args if isinstance(args, dict) else {})
+        if not self._closing and not self._dead:
+            self._send(reply)
 
     def _register_pending(self, on_event: EventHandler | None) -> tuple[_Pending, str]:
         if self._dead or self._closing:
@@ -403,6 +430,8 @@ class PiProcess:
             node = record.get("node")
             self._node_version = node if isinstance(node, str) else None
             self._started.set()
+        elif rtype == "tool_call":
+            _detach(self._answer_tool_call(record))
         elif rtype == "fatal":
             self._fatal = str(record.get("message", "unknown fatal error"))
             self._started.set()

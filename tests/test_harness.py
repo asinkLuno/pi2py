@@ -1,10 +1,13 @@
 """Harness end to end against a scripted sidecar: attempts, failure, events."""
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 lazy from pathlib import Path
 
 import pytest
+
+if TYPE_CHECKING:
+    from pi2py.tools import Toolset
 from pydantic import BaseModel
 
 from pi2py import McpServer, SidecarCommandError
@@ -24,6 +27,9 @@ USAGE = {"input": 10, "output": 5, "cost": {"total": 0.25}}
 
 class ScriptedProcess(ProcessHandle):
     """Answers ``agent.run`` from a ``payload -> content`` function and records payloads."""
+
+    def bind_tools(self, scope: str, tools: Toolset) -> None:
+        pass
 
     def __init__(
         self,

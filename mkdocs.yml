@@ -24,7 +24,8 @@ theme:
 nav:
   - 首页: index.md
   - Agent 用法: agent.md
-  - 工具（MCP）: tools-mcp.md
+  - 工具：内联: tools.md
+  - 工具：MCP: tools-mcp.md
   - 扩展（pi 插件）: extensions.md
   - Skills: skills.md
   - Harness（图 + 数据库）: harness.md

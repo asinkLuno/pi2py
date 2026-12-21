@@ -52,8 +52,8 @@ sequenceDiagram
         IS-->>PP: 缓存目录
     end
     PP->>SC: spawn node sidecar.mjs（cwd=缓存目录）
-    SC-->>PP: {"type":"ready","protocol":1,"node":"v22.x"}
-    Note over PP: 校验 protocol == 1；<br>15s 未就绪则 kill 并抛错
+    SC-->>PP: {"type":"ready","protocol":2,"node":"v22.x"}
+    Note over PP: 校验 protocol == 2；<br>15s 未就绪则 kill 并抛错
     PP-->>App: 就绪
 ```
 
@@ -74,12 +74,13 @@ sequenceDiagram
 
 | `type` | 含义 | Python 侧处理 |
 | ---------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `ready` | 握手：协议版本 + Node 版本 | 校验 protocol == 1，放行 `start()` |
+| `ready` | 握手：协议版本 + Node 版本 | 校验 protocol == 2，放行 `start()` |
 | `response` | 某 id 请求的应答（`success` + `data`/`error`） | 按 id 弹出 pending，唤醒等待线程 |
 | `event` | 异步事件流：测试事件，或 `agent.run` 流式转发的 AgentEvent（回显请求 `id`） | 回显在途请求 id 的交给该请求的 `on_event`，其余走构造时的全局 `on_event`，都在 reader 线程内回调 |
 | `fatal` | 进程级致命错误（uncaughtException 等） | 记录并使 `start()` 抛错；存活中的请求收到 `PiProcessError` |
+| `tool_call` | 模型调用了内联工具：`id`（`py_` 前缀的调用 id）+ `scope`（该 agent 的 `sessionId`）+ `name` + `args` | 在 reader 任务里执行 `bind_tools(scope, ...)` 绑定的函数，以同 id 的 `response` 回答（见 [工具：内联](tools.md)） |
 
-请求方向只有一种记录：`{"id": "...", "type": "<命令>", ...payload}`。
+请求方向的主体是命令 `{"id": "...", "type": "<命令>", ...payload}`；此外 Python 还会发两种非命令记录：带外的 `abort`，以及回答 `tool_call` 的 `response`（与命令应答同构，id 为 `py_` 前缀的调用 id）。
 
 ### 一次请求：`Agent.prompt()` 的完整回路
 
@@ -190,7 +191,7 @@ sequenceDiagram
 | `echo` | 回声，传输层测试 |
 | `selfcheck` | 验证 npm 安装的 pi 包真的能加载 |
 | `emit-test-event` | 发一条 `event` 记录（回显请求 `id`），测试事件分发与按 id 路由 |
-| `agent.run` | 跑一次 prompt 到结束：sidecar 按 payload 新建 pi Agent 并重放 `messages[]`。必填 `model` / `provider` / `input`；可选 `instructions` / `messages` / `sessionId`（登记常驻条目供 steer/continue 使用）、`stream`（转发流式 AgentEvent）、`thinkingLevel`、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix` / `toolTimeoutSeconds`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块）、`extensions[]` + `cwd`（加载 pi 扩展插件并合并其激活的工具，见 [扩展](extensions.md)） |
+| `agent.run` | 跑一次 prompt 到结束：sidecar 按 payload 新建 pi Agent 并重放 `messages[]`。必填 `model` / `provider` / `input`；可选 `instructions` / `messages` / `sessionId`（登记常驻条目供 steer/continue 使用）、`stream`（转发流式 AgentEvent）、`thinkingLevel`、`timeoutSeconds`（sidecar 看门狗）、`mcpServers[]`（含 `toolPrefix` / `toolTimeoutSeconds`）、`skills[]`（注册 `read_skill` 并拼 `<available_skills>` 提示块）、`extensions[]` + `cwd`（加载 pi 扩展插件并合并其激活的工具，见 [扩展](extensions.md)）、`tools[]`（内联工具定义 `{name, description, parameters}`，调用经 `tool_call` 记录回到 Python，见 [工具：内联](tools.md)）、`maxTokens`（本轮回复的 token 上限，覆盖模型默认值） |
 | `session.clear` | 丢弃某个 `sessionId` 的常驻条目，返回 `{cleared, dropped}`；对应 `Agent.reset()` |
 | `agent.steer` | 向某 agent 进行中的 run 注入文本（`sessionId` + `text`，`followUp` 排队到本轮结束后），不等该 run 排空 |
 | `agent.continue` | 让某 agent 继续下一轮（投递排队的 steer / follow-up，或从被打断的消息续生成），结果包与 `agent.run` 同构 |

@@ -18,12 +18,16 @@
 //   * agent.run accepts `skills[]` (pre-discovered skill metadata): the
 //     sidecar appends pi's available_skills block to the system prompt and
 //     exposes a read_skill tool serving the skill files.
+//   * agent.run accepts `tools[]` (inline tools, defined by the Python side
+//     as {name, description, parameters}): calling one sends
+//     `{ type: "tool_call", id, scope: sessionId, name, args }` to Python and
+//     resolves with the `response` record echoing that id.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join as joinPath, resolve as resolvePath } from "node:path";
 
-const PROTOCOL = 1;
+const PROTOCOL = 2;
 const MIN_NODE = [22, 19, 0];
 
 function log(...args) {
@@ -193,6 +197,42 @@ async function connectMcpServer(def, onDisconnect) {
   return { client, tools: agentTools };
 }
 
+// Inline tools run in the Python process: each call is a `tool_call` record to
+// Python and the promise settles with the `response` echoing the call id.
+// Ids are prefixed so they can never collide with Python's own request ids.
+const toolReplies = new Map(); // callId -> { resolve, reject, onAbort }
+
+async function pythonTools(msg) {
+  if (!Array.isArray(msg.tools)) return [];
+  const { Type } = await import("typebox");
+  if (typeof msg.sessionId !== "string") {
+    throw new Error("agent.run with tools requires sessionId (tool calls route back by it)");
+  }
+  return msg.tools.map((def) => ({
+    name: def.name,
+    label: def.name,
+    description: typeof def.description === "string" ? def.description : "",
+    parameters: Type.Unsafe(def.parameters ?? { type: "object" }),
+    execute: (toolCallId, params, signal) =>
+      new Promise((resolve, reject) => {
+        const id = `py_${toolCallId}`;
+        const settle = (fn) => (value) => {
+          signal?.removeEventListener("abort", reply.onAbort);
+          toolReplies.delete(id);
+          fn(value);
+        };
+        const reply = {
+          resolve: settle(resolve),
+          reject: settle(reject),
+          onAbort: () => reply.reject(new Error("tool call aborted")),
+        };
+        toolReplies.set(id, reply);
+        signal?.addEventListener("abort", reply.onAbort, { once: true });
+        send({ type: "tool_call", id, scope: msg.sessionId, name: def.name, args: params });
+      }),
+  }));
+}
+
 // Get-or-connect every server in `defs`; failures or disconnects evict the
 // cache entry so a later run can retry.
 async function mcpTools(defs) {
@@ -284,8 +324,8 @@ function skillsPrompt(skills) {
 // baseDir (multi-file skills); relative paths resolve against the baseDirs;
 // anything else throws rather than leaking arbitrary files to the model.
 async function skillReadTool(skills) {
-  const { Type } = await import("typebox");
   const { isAbsolute, join, resolve, sep } = await import("node:path");
+  const { Type } = await import("typebox");
   const files = new Set(skills.map((s) => resolve(s.filePath)));
   const baseDirs = skills.map((s) => resolve(s.baseDir));
   const allowed = (p) =>
@@ -707,6 +747,7 @@ const commands = {
     // before any model call, so a dead server or bad plugin fails the
     // command without touching the provider.
     const tools = await mcpTools(msg.mcpServers);
+    tools.push(...(await pythonTools(msg)));
     if (Array.isArray(msg.skills) && msg.skills.length > 0) {
       tools.push(await skillReadTool(msg.skills));
     }
@@ -744,6 +785,7 @@ const commands = {
       streamFn: (m, context, options) =>
         models.streamSimple(m, context, {
           ...options,
+          ...(msg.maxTokens !== undefined ? { maxTokens: msg.maxTokens } : {}),
           headers: { ...entry.headers, ...options?.headers, ...sessionHeaders },
         }),
       initialState: {
@@ -900,6 +942,17 @@ function enqueueLine(line) {
         error: "parse error: line is not a command object",
       }),
     );
+    return;
+  }
+  // A tool result from Python settles the pending tool call; never a command.
+  if (msg.type === "response") {
+    const reply = toolReplies.get(msg.id);
+    if (!reply) {
+      log("stray tool response:", msg.id);
+      return;
+    }
+    if (msg.success) reply.resolve(msg.data ?? {});
+    else reply.reject(new Error(String(msg.error ?? "tool call failed")));
     return;
   }
   // Out-of-band abort interrupts its target run without waiting behind any chain.

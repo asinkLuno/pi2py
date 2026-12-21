@@ -41,6 +41,7 @@ asyncio.run(main())
 | 需求 | 入口 | 文档 |
 | --- | --- | --- |
 | 多轮对话、流式事件、结构化输出、steer / continue、超时控制 | `Agent`（asyncio） | [Agent 用法](docs/agent.md) |
+| 让模型调用你写的 Python 函数 | `Agent(tools=[...])` | [工具：内联](docs/tools.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](docs/tools-mcp.md) |
 | 加载 pi 扩展插件（如 `@ff-labs/pi-fff`） | `Agent(extensions=[...])` | [扩展](docs/extensions.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](docs/skills.md) |

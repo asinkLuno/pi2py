@@ -40,6 +40,7 @@ from pi2py.model import ModelRegistry, Provider, ResolvedModel
 from pi2py.render import RunPrinter
 from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.structured import StructuredOutputError, parse_structured, schema_prompt
+from pi2py.tools import Tool, Toolset
 from pi2py.transport import ProcessHandle, Record, SidecarCommandError, shared_process
 
 log = logging.getLogger(__name__)
@@ -347,7 +348,12 @@ class Agent:
     locations. :meth:`prompt`\\(\\ ``skill=...``) forces one skill's body
     into a single turn instead.
 
-    ``mcp_servers`` exposes their tools to the agent.
+    ``tools`` are this process's own callables (sync or async) the model may
+    call, like MCP tools but without a server: name and description come
+    from the function name and docstring, the parameter schema from the type
+    hints, and a raised exception reaches the model as the tool's error
+    (see :mod:`pi2py.tools`). ``max_tokens`` caps the reply length per
+    turn, overriding the model's default.
 
     ``extensions`` are paths to pi extension entry files or packages (with a
     ``pi.extensions`` manifest, like ``@ff-labs/pi-fff``); the sidecar loads
@@ -392,9 +398,11 @@ class Agent:
         name: str | None = None,
         audit_dir: str | Path | None = None,
         process: ProcessHandle | None = None,
+        tools: Sequence[Tool] = (),
+        max_tokens: int | None = None,
     ) -> None:
         resolved = _resolve_model(model, provider, registry)
-        _check_options(thinking_level, run_timeout, structured_retries)
+        _check_options(thinking_level, run_timeout, structured_retries, max_tokens)
         skill_paths: list[str | Path] = list(skills) if skills else []
         if include_default_skills:
             skill_paths.extend(default_skill_dirs())
@@ -402,6 +410,7 @@ class Agent:
         self._instructions = (
             instructions if isinstance(instructions, str) else "\n".join(instructions or [])
         ) or None
+        self._toolset = Toolset(list(tools))
         self._payload = _agent_payload(
             resolved,
             run_timeout,
@@ -410,6 +419,8 @@ class Agent:
             self._skills,
             extensions,
             cwd,
+            self._toolset,
+            max_tokens,
         )
         self._run_timeout = run_timeout
         self._structured_retries = structured_retries
@@ -616,7 +627,11 @@ class Agent:
         )
 
     async def _ensure_process(self) -> ProcessHandle:
-        return self._process if self._process is not None else await shared_process()
+        process = self._process if self._process is not None else await shared_process()
+        if self._toolset.handlers:
+            # the process may have been injected or replaced since the last turn
+            process.bind_tools(self._id, self._toolset)
+        return process
 
     def _continue_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"sessionId": self._id}
@@ -683,9 +698,12 @@ class Agent:
 
 
 def _check_options(
-    thinking_level: ThinkingLevel | None, run_timeout: float | None, structured_retries: int
+    thinking_level: ThinkingLevel | None,
+    run_timeout: float | None,
+    structured_retries: int,
+    max_tokens: int | None,
 ) -> None:
-    """Reject an unknown thinking level, a non-positive timeout or negative retries."""
+    """Reject an unknown thinking level, a non-positive timeout, token cap or retries."""
     if thinking_level is not None and thinking_level not in THINKING_LEVELS:
         raise ValueError(
             f"invalid thinking_level {thinking_level!r}; expected one of {sorted(THINKING_LEVELS)}"
@@ -694,6 +712,8 @@ def _check_options(
         raise ValueError("run_timeout must be positive when given")
     if structured_retries < 0:
         raise ValueError("structured_retries must be >= 0")
+    if max_tokens is not None and max_tokens <= 0:
+        raise ValueError("max_tokens must be positive when given")
 
 
 def _agent_payload(
@@ -704,6 +724,8 @@ def _agent_payload(
     skills: Sequence[Skill],
     extensions: Sequence[str | Path] | None,
     cwd: str | Path | None,
+    toolset: Toolset,
+    max_tokens: int | None,
 ) -> dict[str, Any]:
     """The agent config every turn sends: the model plus the optional extras."""
     payload = resolved.payload()
@@ -716,6 +738,10 @@ def _agent_payload(
     if skills:
         payload["skills"] = [s.payload() for s in skills]
     payload.update(_extension_payload(extensions, cwd))
+    if toolset.handlers:
+        payload["tools"] = toolset.definitions()
+    if max_tokens is not None:
+        payload["maxTokens"] = max_tokens
     return payload
 
 

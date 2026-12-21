@@ -1,6 +1,6 @@
 # 工具：MCP
 
-让模型调用你自己的工具（数据库查询、浏览器操作、内部 API……）走 [MCP](https://modelcontextprotocol.io/)：工具由你自己的 MCP server 提供，pi2py 只负责让 sidecar 里的 agent 连上它。
+工具已经是（或值得做成）独立进程、还要给别的客户端用时，走 [MCP](https://modelcontextprotocol.io/)：工具由你自己的 MCP server 提供，pi2py 只负责让 sidecar 里的 agent 连上它。只是几个 Python 函数的话，用 [`Agent(tools=[...])`](tools.md) 更直接，不必起 server。
 
 ```mermaid
 flowchart LR
@@ -91,8 +91,8 @@ McpServer(
 
 `--user-data-dir` 要用绝对路径。
 
-## 为什么是 MCP
+## 什么时候用 MCP
 
-早期设想是 sidecar 为每个 Python 函数合成一个工具，经 JSONL 管道反向调用 Python。这需要重写传输层（`agent.run` 执行期间管道被占用，反向调用会死锁），而且协议只有 pi2py 自己用。MCP 是标准协议，Python 侧有 FastMCP、Node 侧有官方 SDK，业务工具不需要改动。
+MCP 是标准协议：Python 侧有 FastMCP、Node 侧有官方 SDK，已经存在的 server 不需要为 pi2py 改动，也能同时服务其他客户端。[内联工具](tools.md)则把普通 Python 函数直接交给 agent，经 JSONL 管道反向调用，适合只在这个进程里有意义的工具。
 
-暂不支持：MCP resources / prompts、`outputSchema` 到 `structuredContent` 的映射、把普通 Python 函数自动包成 MCP server。
+暂不支持：MCP resources / prompts、`outputSchema` 到 `structuredContent` 的映射。

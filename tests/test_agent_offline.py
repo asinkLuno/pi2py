@@ -3,7 +3,10 @@
 import asyncio
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pi2py.tools import Toolset
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -40,7 +43,11 @@ class StubProcess:
     def __init__(self, replies: list[str | dict[str, Any] | Exception]) -> None:
         self.replies = list(replies)
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.bound: dict[str, Toolset] = {}
         self.closed = False
+
+    def bind_tools(self, scope: str, tools: Toolset) -> None:
+        self.bound[scope] = tools
 
     async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
         payload = dict(payload or {})

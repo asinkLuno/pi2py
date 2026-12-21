@@ -94,6 +94,8 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `run_timeout` | 单轮的秒数上限：超时后 sidecar 先中止这一轮再以 `AgentError` 结束，卡死的流不会永远阻塞调用方 |
 | `structured_retries` | 结构化输出解析失败后的重试次数 |
 | `skills` / `include_default_skills` | [Skills](skills.md) |
+| `tools` | Python 函数直接作为工具：名字、描述、参数 schema 由函数名、docstring、类型注解推导，见 [工具：内联](tools.md) |
+| `max_tokens` | 单轮回复的 token 上限，覆盖模型的默认值 |
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
 | `extensions` / `cwd` | [扩展：pi 插件](extensions.md)（如 `@ff-labs/pi-fff`） |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
