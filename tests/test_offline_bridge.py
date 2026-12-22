@@ -324,6 +324,120 @@ async def test_request_rejects_reserved_payload_keys() -> None:
         await proc.request("echo", {"type": "evil"})
 
 
+@needs_node
+async def test_detached_async_event_handler_is_tracked_and_cancelled_on_close(
+    tmp_path: Path,
+) -> None:
+    """Async on_event tasks must stay strongly referenced and be cancelled by close()."""
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            send({ type: "event", kind: "test", id: msg.id });
+            send({ type: "response", id: msg.id, success: true, data: { ok: true } });
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    started = asyncio.Event()
+    cancelled = False
+
+    async def slow_handler(_: dict) -> None:
+        nonlocal cancelled
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    proc = PiProcess(sidecar_dir=tmp_path)
+    await proc.start()
+    await proc.request("ping", on_event=slow_handler)
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    assert len(proc._bg_tasks) == 1
+    await proc.close()
+    assert cancelled
+    assert not proc._bg_tasks
+
+
+@needs_node
+async def test_close_cancellation_still_kills_process_and_cleans_tasks(tmp_path: Path) -> None:
+    """Cancelling close() while waiting on a stubborn sidecar must still kill and clean up."""
+    _write_sidecar(
+        tmp_path,
+        """
+        process.stdout.write(JSON.stringify({ type: "ready", protocol: 1, node: process.version }) + "\\n");
+        process.stdin.resume();
+        setInterval(() => {}, 1000);
+        """,
+    )
+    proc = PiProcess(sidecar_dir=tmp_path)
+    await proc.start()
+    assert proc._proc is not None
+    raw_proc = proc._proc
+    close_task = asyncio.create_task(proc.close(timeout=10.0))
+    await asyncio.sleep(0.05)
+    close_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await close_task
+    assert not proc.alive
+    assert proc._proc is None
+    await asyncio.wait_for(raw_proc.wait(), timeout=3.0)
+
+
+@needs_node
+async def test_send_awaits_stdin_drain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """request() must await proc.stdin.drain() so large payloads apply backpressure."""
+    _write_sidecar(
+        tmp_path,
+        """
+        const send = (r) => process.stdout.write(JSON.stringify(r) + "\\n");
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf("\\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            send({ type: "response", id: msg.id, success: true, data: { ok: true } });
+          }
+        });
+        process.stdin.on("end", () => process.exit(0));
+        send({ type: "ready", protocol: 1, node: process.version });
+        """,
+    )
+    async with PiProcess(sidecar_dir=tmp_path) as proc:
+        assert proc._proc is not None
+        assert proc._proc.stdin is not None
+        drained = 0
+        real_drain = proc._proc.stdin.drain
+
+        async def spy_drain() -> None:
+            nonlocal drained
+            drained += 1
+            await real_drain()
+
+        monkeypatch.setattr(proc._proc.stdin, "drain", spy_drain)
+        assert (await proc.request("ping"))["ok"] is True
+        assert drained == 1
+
+
 def test_ensure_sidecar_refuses_to_delete_a_foreign_override_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
