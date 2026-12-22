@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from pi2py.errors import Pi2pyError
 
 __all__ = (
     "ModelInfo",
@@ -145,7 +147,7 @@ class Provider(BaseModel):
             try:
                 setattr(self, name, expand_env(getattr(self, name)))
             except ValueError as exc:
-                raise ValueError(f"{self.id}: {exc}") from exc
+                raise ModelResolutionError(f"{self.id}: {exc}") from exc
         return self
 
     def payload(self, model_id: str | None = None) -> dict[str, Any]:
@@ -204,8 +206,15 @@ class ResolvedModel:
         return {"model": self.model.id, "provider": self.provider.payload(self.model.id)}
 
 
-class ModelResolutionError(ValueError):
+class ModelResolutionError(Pi2pyError, ValueError):
     """No provider offers the model, or several do and the spec is bare."""
+
+
+def _validate_provider(value: Mapping[str, Any]) -> Provider:
+    try:
+        return Provider.model_validate(value)
+    except ValidationError as exc:
+        raise ModelResolutionError(str(exc)) from exc
 
 
 class ModelRegistry:
@@ -214,7 +223,7 @@ class ModelRegistry:
     def __init__(self, providers: Mapping[str, Provider | Mapping[str, Any]]) -> None:
         self.providers: dict[str, Provider] = {}
         for key, value in providers.items():
-            provider = value if isinstance(value, Provider) else Provider.model_validate(value)
+            provider = value if isinstance(value, Provider) else _validate_provider(value)
             if provider.id is None:
                 provider = provider.model_copy(update={"id": key})
             if provider.id != key:
@@ -242,9 +251,7 @@ class ModelRegistry:
 
     def register(self, provider: Provider | Mapping[str, Any]) -> None:
         """Add (or replace) one provider."""
-        validated = (
-            provider if isinstance(provider, Provider) else Provider.model_validate(provider)
-        )
+        validated = provider if isinstance(provider, Provider) else _validate_provider(provider)
         if validated.id is None:
             raise ModelResolutionError("a registered provider must declare its id")
         self.providers[validated.id] = validated

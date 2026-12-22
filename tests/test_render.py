@@ -173,3 +173,11 @@ def test_run_event_accessors() -> None:
     )
     assert ended.content == "a"
     assert run_event({"type": "agent_end"}).message is None
+
+
+def test_print_error_stops_live_and_escapes_markup() -> None:
+    console, buf = make_console()
+    printer = RunPrinter(console=console)
+    printer.print_error(RuntimeError("bad [red]bracket[/red]"))
+    out = buf.getvalue()
+    assert "✗ RuntimeError: bad [red]bracket[/red]" in out

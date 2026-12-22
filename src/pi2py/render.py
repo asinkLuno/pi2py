@@ -112,12 +112,19 @@ class RunPrinter:
         elif event.type == "message_end" and role == "assistant":
             self._finish()
 
+    def print_error(self, error: BaseException) -> None:
+        """Stop any active live region and print a concise red error line."""
+        self.close()
+        self._console.print(Text(f"✗ {type(error).__name__}: {error}", style="bold red"))
+
     def _tool_start(self, raw: Mapping[str, object]) -> None:
+        self._region.stop()
         args = _preview(raw.get("args"))
         line = f"▸ {raw.get('toolName') or '?'} {args}".rstrip()
         self._console.print(Text(line, style="dim"))
 
     def _tool_end(self, raw: Mapping[str, object]) -> None:
+        self._region.stop()
         name = raw.get("toolName") or "?"
         seconds = raw.get("durationMs")
         took = f"{seconds / 1000:.1f}s" if isinstance(seconds, (int, float)) else "done"

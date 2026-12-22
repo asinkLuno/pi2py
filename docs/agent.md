@@ -97,7 +97,7 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `tools` | Python 函数直接作为工具：名字、描述、参数 schema 由函数名、docstring、类型注解推导，见 [工具：内联](tools.md) |
 | `max_tokens` | 单轮回复的 token 上限，覆盖模型的默认值 |
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
-| `extensions` / `cwd` | [扩展：pi 插件](extensions.md)（如 `@ff-labs/pi-fff`） |
+| `extensions` / `include_default_extensions` / `cwd` | [扩展：pi 插件](extensions.md)（默认加载已安装的 `billion-context`、`pi-hashline-edit-pro`） |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
 | `process` | 指定一个已启动的 `PiProcess`（同样绑定当前事件循环）；不传则用共享的那个（每个事件循环一个） |
 

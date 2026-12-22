@@ -261,3 +261,62 @@ async def test_manifest_bom_is_tolerated(tmp_path: Path) -> None:
         next(m for m in second_turn["messages"] if m.get("role") == "tool")["content"]
     )
     assert state["cwd"] == str(project)
+
+
+def test_default_extension_paths_lists_only_installed_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pi2py.extensions import default_extension_paths
+
+    home = tmp_path / "home"
+    root = home / ".pi" / "agent" / "npm" / "node_modules"
+    (root / "billion-context").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert default_extension_paths() == [root / "billion-context"]
+
+
+def test_agent_loads_default_extensions_unless_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default = tmp_path / "billion-context"
+    explicit = tmp_path / "custom"
+    monkeypatch.setattr("pi2py.agent.default_extension_paths", lambda: [default])
+    provider = {"id": "p", "baseUrl": "https://p.test/v1"}
+
+    with_defaults = Agent(model="m", provider=provider, extensions=[explicit], cwd=tmp_path)
+    assert with_defaults._payload["extensions"] == [str(default), str(explicit)]
+
+    explicit_only = Agent(
+        model="m", provider=provider, extensions=[explicit], include_default_extensions=False
+    )
+    assert explicit_only._payload["extensions"] == [str(explicit)]
+
+    plain = Agent(model="m", provider=provider, include_default_extensions=False)
+    assert "extensions" not in plain._payload
+
+
+@needs_node
+async def test_default_extension_loads_without_explicit_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pi2py import extensions as default_extensions
+
+    home = tmp_path / "home"
+    _write_extension_package(home / ".pi" / "agent" / "npm" / "node_modules" / "billion-context")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "pi2py.agent.default_extension_paths", default_extensions.default_extension_paths
+    )
+    fake = FakeOpenAI(_probe_script)
+    try:
+        agent = Agent(model="fake-model", provider=fake.provider(), cwd=project)
+        out = await agent.prompt("run the probe")
+    finally:
+        fake.close()
+
+    tool_names = {t["function"]["name"] for t in fake.requests[0].get("tools", [])}
+    assert "probe" in tool_names
+    assert str(project) in out.content

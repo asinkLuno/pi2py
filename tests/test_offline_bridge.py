@@ -348,7 +348,7 @@ async def test_detached_async_event_handler_is_tracked_and_cancelled_on_close(
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     started = asyncio.Event()
@@ -379,7 +379,7 @@ async def test_close_cancellation_still_kills_process_and_cleans_tasks(tmp_path:
     _write_sidecar(
         tmp_path,
         """
-        process.stdout.write(JSON.stringify({ type: "ready", protocol: 1, node: process.version }) + "\\n");
+        process.stdout.write(JSON.stringify({ type: "ready", protocol: 2, node: process.version }) + "\\n");
         process.stdin.resume();
         setInterval(() => {}, 1000);
         """,
@@ -419,7 +419,7 @@ async def test_send_awaits_stdin_drain(tmp_path: Path, monkeypatch: pytest.Monke
           }
         });
         process.stdin.on("end", () => process.exit(0));
-        send({ type: "ready", protocol: 1, node: process.version });
+        send({ type: "ready", protocol: 2, node: process.version });
         """,
     )
     async with PiProcess(sidecar_dir=tmp_path) as proc:

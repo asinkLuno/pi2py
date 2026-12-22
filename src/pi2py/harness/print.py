@@ -33,9 +33,12 @@ def _preview(value: Any) -> str:
 class HarnessPrinter:
     """Prints harness events to a rich :class:`Console`."""
 
-    def __init__(self, harness: Harness, *, console: Console | None = None) -> None:
+    def __init__(
+        self, harness: Harness, *, console: Console | None = None, currency: str = "$"
+    ) -> None:
         self.harness = harness
         self.console = console if console is not None else Console()
+        self._currency = currency
         self._region = LiveRegion(self.console)
         self._streaming = ""
         self._previous: Any = None
@@ -108,7 +111,7 @@ class HarnessPrinter:
             usage = event.get("usage") or {}
             tokens, cost = usage.get("input_tokens") or 0, usage.get("cost") or 0
             spent = f" · {tokens}→{usage.get('output_tokens') or 0} tok" if tokens else ""
-            spent += f" · ${cost:.4f}" if cost else ""
+            spent += f" · {self._currency}{cost:.4f}" if cost else ""
             self.console.print(
                 Text(f"✓ {event['node_id']} completed{spent}", style="green"),
                 highlight=False,

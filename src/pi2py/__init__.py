@@ -20,6 +20,7 @@ from pi2py.agent import (
     Usage,
 )
 from pi2py.config import Pi2pyConfig
+from pi2py.errors import Pi2pyError
 from pi2py.model import (
     ModelInfo,
     ModelRef,
@@ -31,6 +32,7 @@ from pi2py.model import (
 from pi2py.render import RunPrinter
 from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.structured import StructuredOutputError, parse_structured, schema_prompt
+from pi2py.tools import Tool
 from pi2py.transport import (
     PiProcess,
     PiProcessError,
@@ -53,6 +55,7 @@ __all__ = [
     "ModelResolutionError",
     "NodeNotFoundError",
     "Pi2pyConfig",
+    "Pi2pyError",
     "PiProcess",
     "PiProcessError",
     "Provider",
@@ -65,6 +68,7 @@ __all__ = [
     "Skill",
     "StructuredOutputError",
     "ThinkingLevel",
+    "Tool",
     "Usage",
     "default_skill_dirs",
     "ensure_sidecar",

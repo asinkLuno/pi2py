@@ -11,12 +11,14 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from pi2py.errors import Pi2pyError
+
 __all__ = ("StructuredOutputError", "extract_json", "parse_structured", "schema_prompt")
 
 _FENCE = "```"
 
 
-class StructuredOutputError(Exception):
+class StructuredOutputError(Pi2pyError):
     """The model's reply held no JSON, or JSON that does not fit the schema."""
 
 

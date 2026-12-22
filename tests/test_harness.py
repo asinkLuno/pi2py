@@ -203,12 +203,57 @@ def test_settings_resolve_model_from_toml(tmp_path: Path, monkeypatch: pytest.Mo
     )
     monkeypatch.setenv("DIANXIAN_API_KEY", "secret")
     monkeypatch.setenv("PI2PY_MODEL", "env/model")
-    assert HarnessSettings(model="arg/model").model == "arg/model"  # argument beats the environment
-    assert HarnessSettings().model == "env/model"  # the environment beats toml
-    settings = HarnessSettings()
+    # Plain HarnessSettings() never reads PI2PY_* or pi2py.toml implicitly
+    assert HarnessSettings().model is None
+    assert HarnessSettings().providers == {}
+    # Explicit from_env() loads overrides > PI2PY_* > .env > pi2py.toml
+    assert HarnessSettings.from_env(model="arg/model").model == "arg/model"
+    assert HarnessSettings.from_env().model == "env/model"
+    settings = HarnessSettings.from_env()
     assert settings.node("work").model == "cfg/model"
     assert settings.providers["dianxian-note"].api_key == "secret"
-    assert HarnessSettings().providers["dianxian-note"].payload()["apiKey"] == "secret"
+    assert HarnessSettings.from_env().providers["dianxian-note"].payload()["apiKey"] == "secret"
+
+
+def test_settings_embed_in_downstream_config_and_build_node_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import Field
+    from pydantic_settings import BaseSettings, SettingsConfigDict
+    from pydantic_settings.sources import TomlConfigSettingsSource
+
+    cfg_file = tmp_path / "app.toml"
+    cfg_file.write_text(
+        '[agent]\nmodel = "prov/default"\n'
+        '[agent.providers.prov]\napi = "openai-completions"\nbase_url = "https://x.test"\napi_key = "k"\n'
+        '[agent.nodes.translate]\nmodel = "prov/strong"\nmax_tokens = 4096\n',
+        encoding="utf-8",
+    )
+    # Even if PI2PY_MODEL is set in the environment, the downstream config owns loading.
+    monkeypatch.setenv("PI2PY_MODEL", "should-not-leak")
+
+    class AppSettings(BaseSettings):
+        model_config = SettingsConfigDict(toml_file=cfg_file)
+        agent: HarnessSettings = Field(default_factory=HarnessSettings)
+
+        @classmethod
+        def settings_customise_sources(
+            cls,
+            settings_cls,
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+        ):
+            del env_settings, dotenv_settings, file_secret_settings
+            return (init_settings, TomlConfigSettingsSource(settings_cls, toml_file=cfg_file))
+
+    app = AppSettings()
+    default_agent = app.agent.agent("other")
+    translate_agent = app.agent.agent("translate", instructions="be crisp")
+    assert default_agent._payload["model"] == "default"
+    assert translate_agent._payload["model"] == "strong"
+    assert translate_agent._payload["maxTokens"] == 4096
 
 
 async def test_events_report_every_attempt_and_the_run(h: Harness[State, str, str]) -> None:
@@ -414,7 +459,7 @@ def test_mcp_servers_load_from_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     (tmp_path / "pi2py.toml").write_text(
         '[[mcp_servers]]\nurl = "https://mcp.example/mcp"\ntool_prefix = "docs"\n', encoding="utf-8"
     )
-    assert HarnessSettings().mcp_servers == [
+    assert HarnessSettings.from_env().mcp_servers == [
         McpServer(url="https://mcp.example/mcp", tool_prefix="docs")
     ]
 
@@ -724,3 +769,60 @@ async def test_harness_replaces_dead_sidecar_process(
     assert second.output == "from-2"
     assert spawned[0].closed
     assert len(spawned) == 2
+
+
+async def test_harness_chain_route_tools_max_tokens_usage_and_console() -> None:
+    import io
+
+    from rich.console import Console
+
+    from pi2py.harness import HarnessPrinter
+
+    assert HarnessPrinter is not None
+
+    def echo(text: str) -> str:
+        """Echo text."""
+        return text
+
+    proc = ScriptedProcess(lambda p: f"ok:{p['maxTokens']}:{[t['name'] for t in p.get('tools', [])]}")
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(
+            model="prov/m",
+            providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}},
+        ),
+        process=proc,
+    )
+    work = h.ai("work", "go", tools=[echo], max_tokens=256)
+    h.chain(work)
+
+    buf = io.StringIO()
+    console = Console(file=buf, width=80, force_terminal=False)
+    result = await h.run(None, verbose=True, console=console)
+    assert result.output == "ok:256:['echo']"
+    assert result.usage.input_tokens == 10
+    assert result.usage.output_tokens == 5
+    assert result.usage.cost == 0.25
+    assert "work" in buf.getvalue()
+    assert "direction LR" in h.render(direction="LR") or "LR" in h.render(direction="LR")
+
+
+async def test_harness_route_helper_wires_conditional_branches() -> None:
+    h = Harness(state_type=State, output_type=str)
+
+    @h.step
+    def decide(ctx: NodeContext[State, None]) -> str:
+        ctx.state.seen += 1
+        return "retry" if ctx.state.seen < 2 else "done"
+
+    @h.step
+    def finish(ctx: NodeContext[State, None]) -> str:
+        return f"seen={ctx.state.seen}"
+
+    h.add(h.edge_from(h.start_node).to(decide))
+    h.route("decide", {"retry": "decide", "done": "finish"})
+    h.add(h.edge_from(finish).to(h.end_node))
+
+    result = await h.run(None)
+    assert result.output == "seen=2"

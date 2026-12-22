@@ -27,16 +27,18 @@ node whose node id, inputs, state and model were all seen before be skipped.
 import asyncio
 import inspect
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel
 from pydantic_graph import EndMarker, Graph, GraphBuilder, Step, StepContext
 
-from pi2py.agent import Agent, Reply, Usage
+from pi2py.agent import Agent, McpServer, Reply, Usage
+from pi2py.errors import Pi2pyError
 from pi2py.transport import PiProcess, ProcessHandle
 
 from .config import HarnessSettings, NodeSettings
@@ -46,8 +48,11 @@ from .print import HarnessPrinter
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from rich.console import Console
+
     from pi2py.config import ThinkingLevel
     from pi2py.model import Provider
+    from pi2py.tools import Tool
 
 __all__ = ("Attempt", "Cache", "Harness", "HarnessError", "NodeContext", "NodeKey", "Run", "Usage")
 
@@ -58,7 +63,7 @@ type Prompt = str | Callable[["NodeContext[Any, Any]"], str]
 type OutputType = type[BaseModel] | None
 
 
-class HarnessError(Exception):
+class HarnessError(Pi2pyError):
     """A harness-level problem: unknown node, missing model."""
 
 
@@ -155,6 +160,25 @@ class Run:
         self.attempts[attempt.seq - 1] = done
         return done
 
+    @property
+    def usage(self) -> Usage:
+        """Summed token and cost usage across every attempt in this run."""
+        total = Usage()
+        for attempt in self.attempts:
+            raw = attempt.usage
+            if not raw:
+                continue
+            total += Usage(
+                input_tokens=int(raw.get("input_tokens") or 0),
+                output_tokens=int(raw.get("output_tokens") or 0),
+                cache_read_tokens=int(raw.get("cache_read_tokens") or 0),
+                cache_write_tokens=int(raw.get("cache_write_tokens") or 0),
+                reasoning_tokens=int(raw.get("reasoning_tokens") or 0),
+                total_tokens=int(raw.get("total_tokens") or 0),
+                cost=float(raw.get("cost") or 0.0),
+            )
+        return total
+
 
 @dataclass
 class RunDeps:
@@ -212,6 +236,10 @@ class NodeContext[StateT = Any, InputT = Any]:
         thinking_level: ThinkingLevel | None = None,
         skills: Sequence[str | Path] | None = None,
         session: bool | None = None,
+        tools: Sequence[Tool] | None = None,
+        max_tokens: int | None = None,
+        mcp_servers: Sequence[McpServer] | None = None,
+        run_timeout: float | None = None,
     ) -> Reply:
         cfg = self.settings.node(self.node_id).with_overrides(
             model=model,
@@ -220,6 +248,10 @@ class NodeContext[StateT = Any, InputT = Any]:
             thinking_level=thinking_level,
             skills=skills,
             session=session,
+            tools=list(tools) if tools is not None else None,
+            max_tokens=max_tokens,
+            mcp_servers=list(mcp_servers) if mcp_servers is not None else None,
+            run_timeout=run_timeout,
         )
         if cfg.model is None:
             raise HarnessError(
@@ -229,7 +261,7 @@ class NodeContext[StateT = Any, InputT = Any]:
         # session=True keeps one Agent per (run, node) so the node sees its own
         # earlier turns; otherwise every ask is a fresh agent.
         key = self.deps.harness._session_key(self.run_id, self.node_id) if cfg.session else None
-        agent = await self.deps.harness._agent(cfg, key)
+        agent = await self.deps.harness._agent(cfg, key, node_id=self.node_id)
         log = self._log
 
         def patch(ops: list[dict[str, Any]]) -> None:
@@ -315,6 +347,10 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         skills: Sequence[str | Path] | None = None,
         thinking_level: ThinkingLevel | None = None,
         session: bool | None = None,
+        tools: Sequence[Tool] | None = None,
+        max_tokens: int | None = None,
+        mcp_servers: Sequence[McpServer] | None = None,
+        run_timeout: float | None = None,
     ) -> AnyStep:
         """An AI node: formats ``prompt``, calls the model, returns the reply.
 
@@ -340,6 +376,10 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 skills=skills,
                 thinking_level=thinking_level,
                 session=session,
+                tools=tools,
+                max_tokens=max_tokens,
+                mcp_servers=mcp_servers,
+                run_timeout=run_timeout,
             )
             return result.structured_output if output is not None else result.content
 
@@ -422,6 +462,42 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
     def match(self, type_: Any) -> Any:
         return self._builder.match(type_)
 
+    def decision(self, *, node_id: str | None = None) -> Any:
+        """Create a conditional decision node on the underlying graph builder."""
+        return self._builder.decision(node_id=node_id)
+
+    def route(
+        self,
+        source: str | AnyStep,
+        branches: Mapping[str, str | AnyStep | None],
+        *,
+        node_id: str | None = None,
+    ) -> None:
+        """Route a node's string output to target nodes (``None`` routes to ``end_node``)."""
+        src = self.node(source) if isinstance(source, str) else source
+        route_id = node_id or f"{source if isinstance(source, str) else src.id}_route"
+        decision = self._builder.decision(node_id=route_id)
+        for key, target in branches.items():
+            destination = (
+                self.end_node
+                if target is None
+                else (self.node(target) if isinstance(target, str) else target)
+            )
+            branch = (
+                self._builder.match(str, matches=lambda value, expected=key: value == expected)
+                .label(key)
+                .to(destination)
+            )
+            decision = decision.branch(branch)
+        self.add(self.edge_from(src).to(decision))
+
+    def chain(self, *nodes: str | AnyStep) -> None:
+        """Wire ``start_node → nodes[0] → … → nodes[-1] → end_node`` in order."""
+        resolved = [self.node(n) if isinstance(n, str) else n for n in nodes]
+        self.add(
+            *(self.edge_from(a).to(b) for a, b in pairwise((self.start_node, *resolved, self.end_node)))
+        )
+
     def build(self) -> Graph[Any, RunDeps, InputT, OutputT]:
         if self._graph is None:
             self._graph = self._builder.build()
@@ -432,22 +508,28 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         """Every registered node id, in definition order."""
         return list(self._steps)
 
-    def render(self) -> str:
-        """Mermaid diagram of the graph."""
-        return self.build().render()
+    def render(self, **kwargs: Any) -> str:
+        """Mermaid diagram of the graph; forwards options such as ``title`` and ``direction``."""
+        return self.build().render(**kwargs)
 
     # -- running ---------------------------------------------------------------
 
     async def run(
-        self, inputs: InputT | None = None, *, state: StateT | None = None, verbose: bool = False
+        self,
+        inputs: InputT | None = None,
+        *,
+        state: StateT | None = None,
+        verbose: bool = False,
+        console: Console | None = None,
     ) -> Run:
         """Execute the graph once; the returned :class:`Run` holds every attempt.
 
-        ``verbose=True`` prints every node's progress to the terminal as it runs.
+        ``verbose=True`` prints every node's progress to ``console`` (default:
+        stdout) as it runs.
         """
         run = Run(id=len(self._runs) + 1)
         self._runs.append(run)
-        printer = HarnessPrinter(self) if verbose else None
+        printer = HarnessPrinter(self, console=console) if verbose else None
         deps = RunDeps(run, self, on_event=printer.handle if printer is not None else None)
         if state is None and self.state_type is not type(None):
             state = self.state_type()
@@ -494,7 +576,9 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
 
     # -- internals -------------------------------------------------------------
 
-    async def _agent(self, options: NodeSettings, session_key: str | None) -> Agent:
+    async def _agent(
+        self, options: NodeSettings, session_key: str | None, *, node_id: str | None = None
+    ) -> Agent:
         """The agent for one node call; a session key hands back the agent
         that already holds that conversation — but only if the ask's resolved
         configuration still matches the one the agent was built with."""
@@ -515,6 +599,10 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                             "instructions",
                             "skills",
                             "thinking_level",
+                            "max_tokens",
+                            "tools",
+                            "mcp_servers",
+                            "run_timeout",
                         )
                         if getattr(options, name) != getattr(self._session_cfgs[session_key], name)
                     ]
@@ -532,16 +620,27 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                 except BaseException:
                     self._process = None
                     raise
+            extra: dict[str, Any] = {}
+            if options.structured_retries is not None:
+                extra["structured_retries"] = options.structured_retries
             agent = Agent(
                 model=cast("str", options.model),
                 provider=options.provider,
                 registry=self._registry,
                 instructions=options.instructions,
                 skills=options.skills or None,
+                include_default_skills=bool(options.include_default_skills),
                 thinking_level=options.thinking_level,
                 run_timeout=options.run_timeout,
                 process=self._process,
                 mcp_servers=options.mcp_servers or [],
+                tools=options.tools or (),
+                max_tokens=options.max_tokens,
+                audit_dir=options.audit_dir,
+                extensions=options.extensions or None,
+                cwd=options.cwd,
+                name=node_id,
+                **extra,
             )
             if session_key is not None:
                 self._agents[session_key] = agent

@@ -19,12 +19,13 @@ import platformdirs
 
 from pi2py._node import find_node
 from pi2py.config import Pi2pyConfig
+from pi2py.errors import Pi2pyError
 
 LOCK_FILES = ("package.json", "package-lock.json")
 SIDECAR_FILES = ("sidecar.mjs", *LOCK_FILES)
 
 
-class SidecarInstallError(Exception):
+class SidecarInstallError(Pi2pyError):
     """The Node sidecar dependency install failed."""
 
 

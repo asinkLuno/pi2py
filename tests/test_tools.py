@@ -7,9 +7,24 @@ import shutil
 
 import pytest
 from conftest import FakeOpenAI
+from pydantic import BaseModel
 
-from pi2py import Agent
-from pi2py.tools import tool_definition
+from pi2py import (
+    Agent,
+    AgentError,
+    ModelResolutionError,
+    NodeNotFoundError,
+    Pi2pyError,
+    PiProcessError,
+    Reply,
+    SidecarCommandError,
+    SidecarInstallError,
+    SidecarTimeout,
+    StructuredOutputError,
+    Tool,
+)
+from pi2py.harness import HarnessError
+from pi2py.tools import Toolset, call_tool, tool_definition
 
 NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
@@ -106,3 +121,95 @@ async def test_model_calls_python_tools_and_sees_results_and_errors() -> None:
     assert first["max_completion_tokens"] == 777
     assistant = next(m for m in fake.requests[1]["messages"] if m["role"] == "assistant")
     assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"a": 2, "b": 3}
+
+
+async def test_call_tool_validates_and_coerces_arguments() -> None:
+    class Item(BaseModel):
+        name: str
+        count: int
+
+    def submit(item: Item) -> str:
+        """Submit one item."""
+        return f"{item.name}:{item.count}"
+
+    ok = await call_tool(submit, {"item": {"name": "apple", "count": "3"}})
+    assert ok == {"content": [{"type": "text", "text": "apple:3"}]}
+
+    bad = await call_tool(submit, {"item": {"name": "apple", "count": "nope"}})
+    assert bad["isError"] is True
+    assert "ValidationError" in bad["content"][0]["text"]
+
+    extra = await call_tool(submit, {"item": {"name": "a", "count": 1}, "unknown": 1})
+    assert extra["isError"] is True
+    assert "ValidationError" in extra["content"][0]["text"]
+
+
+def test_toolset_rejects_duplicate_names() -> None:
+    def dup() -> str:
+        return "a"
+
+    def dup_other() -> str:
+        return "b"
+
+    dup_other.__name__ = "dup"
+    with pytest.raises(ValueError, match="duplicate tool name"):
+        Toolset([dup, dup_other])
+
+
+def test_error_hierarchy_and_retryable_flags() -> None:
+    assert Tool is not None
+    for cls in (
+        NodeNotFoundError,
+        SidecarInstallError,
+        PiProcessError,
+        SidecarCommandError,
+        SidecarTimeout,
+        AgentError,
+        ModelResolutionError,
+        StructuredOutputError,
+        HarnessError,
+    ):
+        assert issubclass(cls, Pi2pyError)
+
+    assert PiProcessError("died").retryable is True
+    assert SidecarTimeout("slow").retryable is True
+    assert SidecarCommandError("bad").retryable is False
+    assert AgentError("HTTP 429 rate limit").retryable is True
+    assert AgentError("HTTP 503 upstream").retryable is True
+    assert AgentError("socket hang up").retryable is True
+    assert AgentError("HTTP 400 invalid request").retryable is False
+    assert AgentError("content policy violation").retryable is False
+
+    with pytest.raises(ModelResolutionError):
+        Agent(
+            model="m",
+            provider={"id": "p", "baseUrl": "https://x.test", "apiKey": "${NO_SUCH_VAR_PI2PY}"},
+        )
+
+
+def test_non_reasoning_model_drops_thinking_level_and_reply_counts_tool_calls() -> None:
+    agent = Agent(
+        model="plain",
+        provider={
+            "id": "acme",
+            "baseUrl": "https://acme.test",
+            "models": [{"id": "plain", "reasoning": False}],
+        },
+        thinking_level="high",
+    )
+    assert "thinkingLevel" not in agent._payload
+
+    reply = Reply(
+        content="done",
+        new_messages=[
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "toolCall", "name": "a"},
+                    {"type": "toolCall", "name": "b"},
+                ],
+            },
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+        ],
+    )
+    assert reply.tool_calls == 2

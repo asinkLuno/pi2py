@@ -8,13 +8,14 @@ from pathlib import Path
 lazy from collections.abc import Iterator
 
 from pi2py.config import Pi2pyConfig
+from pi2py.errors import Pi2pyError
 
 MIN_NODE = (22, 19, 0)
 
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
-class NodeNotFoundError(Exception):
+class NodeNotFoundError(Pi2pyError):
     """No usable Node.js runtime was found on this machine."""
 
 

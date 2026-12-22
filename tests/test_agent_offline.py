@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pi2py.tools import Toolset
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from pi2py import AgentError, McpServer, SidecarCommandError
 from pi2py.agent import Agent, Reply, Usage
@@ -111,7 +111,7 @@ def test_agent_rejects_unknown_model() -> None:
 
 
 def test_agent_rejects_provider_without_base_url() -> None:
-    with pytest.raises(ValidationError, match="baseUrl"):
+    with pytest.raises(ModelResolutionError, match="baseUrl"):
         Agent(model="m", provider={"id": "p", "apiKey": "k"})
 
 
@@ -297,6 +297,9 @@ async def test_stream_cancellation_cancels_underlying_request_and_releases_lock(
     cancelled = False
 
     class BlockingStreamProcess:
+        def bind_tools(self, scope: str, tools: Toolset) -> None:
+            pass
+
         async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
             nonlocal cancelled
             if payload and payload.get("input") == "hang":
@@ -330,6 +333,9 @@ async def test_stream_async_with_early_break_cancels_turn() -> None:
     cancelled = False
 
     class TwoEventProcess:
+        def bind_tools(self, scope: str, tools: Toolset) -> None:
+            pass
+
         async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
             nonlocal cancelled
             if payload and payload.get("input") == "two":
@@ -368,6 +374,9 @@ async def test_reset_waits_for_in_flight_prompt_so_messages_stay_cleared() -> No
     in_flight = asyncio.Event()
 
     class GatedProcess:
+        def bind_tools(self, scope: str, tools: Toolset) -> None:
+            pass
+
         async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
             if command == "agent.run":
                 in_flight.set()
@@ -400,6 +409,9 @@ async def test_structured_retries_hold_turn_lock_across_attempts() -> None:
     class SlowStructuredProcess:
         def __init__(self) -> None:
             self.calls = 0
+
+        def bind_tools(self, scope: str, tools: Toolset) -> None:
+            pass
 
         async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
             assert payload is not None

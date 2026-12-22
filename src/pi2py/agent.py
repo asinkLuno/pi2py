@@ -37,7 +37,8 @@ if TYPE_CHECKING:
 
 
 from pi2py.config import THINKING_LEVELS, ThinkingLevel
-from pi2py.model import ModelRegistry, Provider, ResolvedModel
+from pi2py.extensions import default_extension_paths
+from pi2py.model import ModelRegistry, ModelResolutionError, Provider, ResolvedModel
 from pi2py.render import RunPrinter
 from pi2py.skills import Skill, default_skill_dirs, load_skill, load_skills
 from pi2py.structured import StructuredOutputError, parse_structured, schema_prompt
@@ -58,6 +59,12 @@ __all__ = (
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _STATUS_RE = re.compile(r"\b(?:status|http|error)\D{0,10}([45]\d{2})\b", re.IGNORECASE)
+_RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_TRANSIENT_RE = re.compile(
+    r"\b(?:timed?\s*out|econnreset|econnrefused|epipe|etimedout|socket\s+hang\s+up|"
+    r"network\s+error|fetch\s+failed|overloaded|rate\s*limit|temporarily\s+unavailable)\b",
+    re.IGNORECASE,
+)
 
 # Extra seconds the transport waits past the sidecar watchdog before giving
 # up on its own, so an aborted run's error response can arrive first.
@@ -161,6 +168,17 @@ class Reply:
     """Validated instance of the ``output_schema`` passed to :meth:`Agent.prompt`."""
     events: list[AgentEvent] = field(default_factory=list)
     """Streamed events, filled by :meth:`EventStream`."""
+
+    @property
+    def tool_calls(self) -> int:
+        """Number of tool calls the assistant made during this turn."""
+        return sum(
+            1
+            for m in self.new_messages
+            if m.get("role") == "assistant"
+            for block in (m.get("content") or ())
+            if isinstance(block, Mapping) and block.get("type") == "toolCall"
+        )
 
 
 @dataclass
@@ -280,8 +298,12 @@ class EventStream:
     async def print(self, *, markdown: bool = True, console: Console | None = None) -> Reply:
         """Render the stream live in the terminal with rich and return ``.output``."""
         with RunPrinter(console=console, markdown=markdown) as printer:
-            async for event in self:
-                printer.handle(event)
+            try:
+                async for event in self:
+                    printer.handle(event)
+            except Exception as exc:
+                printer.print_error(exc)
+                raise
         return self.output
 
 
@@ -289,15 +311,22 @@ class AgentError(SidecarCommandError):
     """A turn the sidecar refused or the provider failed.
 
     ``status_code`` is the provider's HTTP status when the error text
-    carries one (401, 429, ...), else ``None``.
+    carries one (401, 429, ...), else ``None``. ``retryable`` is ``True``
+    for transient HTTP statuses (408/429/5xx) or network/overload errors.
     """
 
     status_code: int | None
+    retryable: bool
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
         m = _STATUS_RE.search(message)
         self.status_code = int(m.group(1)) if m else None
+        self.retryable = (
+            self.status_code in _RETRYABLE_STATUSES
+            if self.status_code is not None
+            else bool(_TRANSIENT_RE.search(message))
+        )
 
 
 @dataclass
@@ -376,8 +405,11 @@ class Agent:
 
     ``extensions`` are paths to pi extension entry files or packages (with a
     ``pi.extensions`` manifest, like ``@ff-labs/pi-fff``); the sidecar loads
-    them and exposes their active tools and lifecycle hooks. ``cwd`` is the
-    working directory those tools see (default: the current directory).
+    them and exposes their active tools and lifecycle hooks. By default
+    (``include_default_extensions=True``) the installed packages
+    ``billion-context`` and ``pi-hashline-edit-pro`` from pi's npm directory
+    are loaded before any explicit paths. ``cwd`` is the working directory
+    those tools see (default: the current directory).
 
     ``run_timeout`` (seconds, > 0) arms a sidecar watchdog that aborts a hung
     turn — a wedged stream cannot block the caller forever.
@@ -410,6 +442,7 @@ class Agent:
         include_default_skills: bool = False,
         mcp_servers: Sequence[McpServer] | None = None,
         extensions: Sequence[str | Path] | None = None,
+        include_default_extensions: bool = True,
         cwd: str | Path | None = None,
         thinking_level: ThinkingLevel | None = None,
         run_timeout: float | None = None,
@@ -422,6 +455,17 @@ class Agent:
     ) -> None:
         resolved = _resolve_model(model, provider, registry)
         _check_options(thinking_level, run_timeout, structured_retries, max_tokens)
+        if (
+            thinking_level is not None
+            and "reasoning" in resolved.model.model_fields_set
+            and not resolved.model.reasoning
+        ):
+            log.debug(
+                "ignoring thinking_level=%r for non-reasoning model %s",
+                thinking_level,
+                resolved.model.id,
+            )
+            thinking_level = None
         skill_paths: list[str | Path] = list(skills) if skills else []
         if include_default_skills:
             skill_paths.extend(default_skill_dirs())
@@ -430,13 +474,18 @@ class Agent:
             instructions if isinstance(instructions, str) else "\n".join(instructions or [])
         ) or None
         self._toolset = Toolset(list(tools))
+        extension_paths = (
+            [*default_extension_paths(), *(extensions or [])]
+            if include_default_extensions
+            else list(extensions or [])
+        )
         self._payload = _agent_payload(
             resolved,
             run_timeout,
             thinking_level,
             mcp_servers,
             self._skills,
-            extensions,
+            extension_paths,
             cwd,
             self._toolset,
             max_tokens,
@@ -474,14 +523,19 @@ class Agent:
             return await self._turn(instructions, input)
         return await self._structured(instructions, input, output_schema)
 
-    def stream(self, input: str) -> EventStream:
+    def stream(self, input: str, *, skill: str | Path | None = None) -> EventStream:
         """Run one turn, yielding :class:`AgentEvent` as pi emits them.
 
+        ``skill`` is a path to a ``SKILL.md`` file or its directory whose body
+        is injected after the instructions for this turn only.
         Use ``async with agent.stream(input) as stream:`` when breaking early so
         the in-flight turn is cancelled and the turn lock is released promptly.
         ``.output`` is the :class:`Reply` once drained.
         """
-        return self._stream(self._instructions, input)
+        instructions = (
+            self._with_skill(load_skill(skill)) if skill is not None else self._instructions
+        )
+        return self._stream(instructions, input)
 
     async def steer(self, text: str, *, follow_up: bool = False) -> None:
         """Inject guidance into a turn in flight.
@@ -816,7 +870,15 @@ def _resolve_model(
     """Inline provider wins; otherwise ``model`` is resolved through the registry."""
     if provider is None:
         return (registry or ModelRegistry.default()).resolve(model)
-    p = provider if isinstance(provider, Provider) else Provider.model_validate(provider)
+    if isinstance(provider, Provider):
+        p = provider
+    else:
+        from pydantic import ValidationError
+
+        try:
+            p = Provider.model_validate(provider)
+        except ValidationError as exc:
+            raise ModelResolutionError(str(exc)) from exc
     return ResolvedModel(p, p.model(model))
 
 

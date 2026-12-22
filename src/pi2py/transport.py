@@ -35,7 +35,8 @@ from typing import Protocol, Self
 
 from pi2py._install import ensure_sidecar
 from pi2py._node import find_node
-from pi2py.tools import Toolset, call_tool
+from pi2py.errors import Pi2pyError
+lazy from pi2py.tools import Toolset
 
 Record = dict[str, object]
 EventHandler = Callable[[Record], object]
@@ -60,16 +61,22 @@ async def _iter_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
         yield bytes(buffer)
 
 
-class PiProcessError(Exception):
+class PiProcessError(Pi2pyError):
     """The sidecar process failed, died, or was misused."""
+
+    retryable: bool = True
 
 
 class SidecarCommandError(PiProcessError):
     """The sidecar rejected a command or reported a command-level error."""
 
+    retryable: bool = False
+
 
 class SidecarTimeout(PiProcessError):  # noqa: N818
     """A command did not receive its response within the timeout."""
+
+    retryable: bool = True
 
 
 class ProcessHandle(Protocol):
@@ -282,14 +289,14 @@ class PiProcess:
         scope, name, args = record.get("scope"), record.get("name"), record.get("args")
         toolset = self._tool_scopes.get(scope) if isinstance(scope, str) else None
         fn = toolset.get(name) if toolset is not None else None
-        if fn is None:
+        if fn is None or toolset is None or not isinstance(name, str):
             reply["success"] = False
             reply["error"] = f"no tool {name!r} bound for scope {scope!r}"
         else:
             reply["success"] = True
-            reply["data"] = await call_tool(fn, args if isinstance(args, dict) else {})
+            reply["data"] = await toolset.invoke(name, args if isinstance(args, dict) else {})
         if not self._closing and not self._dead:
-            self._send(reply)
+            await self._send(reply)
 
     def _register_pending(self, on_event: EventHandler | None) -> tuple[_Pending, str]:
         if self._dead or self._closing:
@@ -441,7 +448,7 @@ class PiProcess:
             self._node_version = node if isinstance(node, str) else None
             self._started.set()
         elif rtype == "tool_call":
-            _detach(self._answer_tool_call(record))
+            self._detach(self._answer_tool_call(record))
         elif rtype == "fatal":
             self._fatal = str(record.get("message", "unknown fatal error"))
             self._started.set()
