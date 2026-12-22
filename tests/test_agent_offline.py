@@ -15,6 +15,7 @@ from pi2py import AgentError, McpServer, SidecarCommandError
 from pi2py.agent import Agent, Reply, Usage
 from pi2py.model import ModelRegistry, ModelResolutionError, Provider
 from pi2py.structured import StructuredOutputError
+lazy from pi2py.transport import ProcessHandle
 
 PROVIDER = {
     "id": "acme",
@@ -44,6 +45,7 @@ class StubProcess:
         self.replies = list(replies)
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.bound: dict[str, Toolset] = {}
+        self.timeouts: list[float | None] = []
         self.closed = False
 
     def bind_tools(self, scope: str, tools: Toolset) -> None:
@@ -52,6 +54,7 @@ class StubProcess:
     async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
         payload = dict(payload or {})
         self.requests.append((command, payload))
+        self.timeouts.append(timeout)
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -78,7 +81,7 @@ class StubProcess:
         self.closed = True
 
 
-def _agent(process: StubProcess, **kw: Any) -> Agent:
+def _agent(process: ProcessHandle, **kw: Any) -> Agent:
     kw.setdefault("provider", PROVIDER)
     return Agent(model="m-small", process=process, **kw)
 
@@ -284,7 +287,143 @@ async def test_continue_run_carries_the_watchdog_timeout() -> None:
     proc = StubProcess(["a"])
     agent = _agent(proc, run_timeout=5.0)
     await agent.continue_run()
-    assert proc.requests[0][1]["timeoutSeconds"] == 15.0  # 5 s watchdog + 10 s grace
+    assert proc.requests[0][1]["timeoutSeconds"] == 5.0  # sidecar watchdog fires first
+    assert proc.timeouts[0] == 15.0  # transport waits 5 s watchdog + 10 s grace
+
+
+async def test_stream_cancellation_cancels_underlying_request_and_releases_lock() -> None:
+    """Cancelling a streaming consumer must cancel the sidecar request and release _turn_lock."""
+    started = asyncio.Event()
+    cancelled = False
+
+    class BlockingStreamProcess:
+        async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
+            nonlocal cancelled
+            if payload and payload.get("input") == "hang":
+                started.set()
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+            return {"content": "after", "messages": [], "newMessages": []}
+
+        async def close(self) -> None:
+            pass
+
+    agent = _agent(BlockingStreamProcess())
+
+    async def consume() -> None:
+        async with asyncio.timeout(0.05):
+            async for _ in agent.stream("hang"):
+                pass
+
+    with pytest.raises(TimeoutError):
+        await consume()
+    assert started.is_set()
+    assert cancelled
+    assert (await asyncio.wait_for(agent.prompt("next"), timeout=1.0)).content == "after"
+
+
+async def test_stream_async_with_early_break_cancels_turn() -> None:
+    """Breaking out of `async with agent.stream(...)` must cancel the turn and release the lock."""
+    cancelled = False
+
+    class TwoEventProcess:
+        async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
+            nonlocal cancelled
+            if payload and payload.get("input") == "two":
+                assert on_event is not None
+                on_event(
+                    {
+                        "kind": "agent",
+                        "event": {
+                            "type": "message_update",
+                            "assistantMessageEvent": {"type": "text_delta", "delta": "a"},
+                        },
+                    }
+                )
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+            return {"content": "ok", "messages": [], "newMessages": []}
+
+        async def close(self) -> None:
+            pass
+
+    agent = _agent(TwoEventProcess())
+    async with agent.stream("two") as stream:
+        async for ev in stream:
+            assert ev.delta == "a"
+            break
+    assert cancelled
+    assert (await asyncio.wait_for(agent.prompt("after"), timeout=1.0)).content == "ok"
+
+
+async def test_reset_waits_for_in_flight_prompt_so_messages_stay_cleared() -> None:
+    """reset() must acquire _turn_lock so an in-flight prompt cannot overwrite cleared messages."""
+    gate = asyncio.Event()
+    in_flight = asyncio.Event()
+
+    class GatedProcess:
+        async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
+            if command == "agent.run":
+                in_flight.set()
+                await gate.wait()
+                return {
+                    "content": "hi",
+                    "messages": [{"role": "assistant", "content": [{"type": "text", "text": "hi"}]}],
+                    "newMessages": [],
+                }
+            return {"cleared": True}
+
+        async def close(self) -> None:
+            pass
+
+    agent = _agent(GatedProcess())
+    prompt_task = asyncio.create_task(agent.prompt("hello"))
+    await in_flight.wait()
+    reset_task = asyncio.create_task(agent.reset())
+    await asyncio.sleep(0.02)
+    assert not reset_task.done()  # blocked behind _turn_lock
+    gate.set()
+    await asyncio.gather(prompt_task, reset_task)
+    assert agent.messages == []
+
+
+async def test_structured_retries_hold_turn_lock_across_attempts() -> None:
+    """Concurrent prompt() must not interleave between structured-output retry attempts."""
+    order: list[str] = []
+
+    class SlowStructuredProcess:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
+            assert payload is not None
+            self.calls += 1
+            text = payload["input"]
+            order.append(text)
+            await asyncio.sleep(0.02)
+            reply = '{"total": "bad"}' if text == "rate" else '{"total": 9}'
+            msg = [{"role": "assistant", "content": [{"type": "text", "text": reply}]}]
+            return {"content": reply, "messages": list(payload.get("messages", [])) + msg, "newMessages": msg}
+
+        async def close(self) -> None:
+            pass
+
+    agent = _agent(SlowStructuredProcess(), structured_retries=1)
+    structured_task = asyncio.create_task(agent.prompt("rate", output_schema=Score))
+    await asyncio.sleep(0.005)
+    other_task = asyncio.create_task(agent.prompt("other"))
+    structured_reply, _ = await asyncio.gather(structured_task, other_task)
+    assert structured_reply.structured_output == Score(total=9)
+    # The retry prompt must immediately follow "rate", before "other".
+    assert order[0] == "rate"
+    assert "not valid JSON" in order[1]
+    assert order[2] == "other"
 
 
 # --- misc -------------------------------------------------------------------

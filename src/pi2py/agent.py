@@ -17,13 +17,14 @@ event loop.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -219,16 +220,34 @@ class EventStream:
     """
 
     def __init__(
-        self, events: AsyncIterator[AgentEvent], output: Callable[[EventStream], Reply]
+        self,
+        events: AsyncIterator[AgentEvent],
+        output: Callable[[EventStream], Reply],
+        close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._events = events
         self._output = output
+        self._close = close
         self.collected: list[AgentEvent] = []
         self._done = False
         self._error: BaseException | None = None
 
     def __aiter__(self) -> Self:
         return self
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Stop the stream and cancel any in-flight turn."""
+        if self._close is not None:
+            await self._close()
+        aclose = getattr(self._events, "aclose", None)
+        if callable(aclose):
+            await aclose()
 
     async def __anext__(self) -> AgentEvent:
         try:
@@ -458,7 +477,8 @@ class Agent:
     def stream(self, input: str) -> EventStream:
         """Run one turn, yielding :class:`AgentEvent` as pi emits them.
 
-        The turn always finishes, even if the stream is abandoned early.
+        Use ``async with agent.stream(input) as stream:`` when breaking early so
+        the in-flight turn is cancelled and the turn lock is released promptly.
         ``.output`` is the :class:`Reply` once drained.
         """
         return self._stream(self._instructions, input)
@@ -487,8 +507,9 @@ class Agent:
     async def reset(self) -> None:
         """Forget the conversation: the transcript here and the agent the
         sidecar kept for steer/continue."""
-        await (await self._ensure_process()).request("session.clear", {"sessionId": self._id})
-        self.messages = []
+        async with self._turn_lock:
+            await (await self._ensure_process()).request("session.clear", {"sessionId": self._id})
+            self.messages = []
 
     # -- internals -----------------------------------------------------------
 
@@ -507,30 +528,33 @@ class Agent:
         )
         prompt = input
         attempts: list[Reply] = []
-        try:
-            for attempt in range(self._structured_retries + 1):
-                out = await self._turn(ask, prompt, audit=False)
-                attempts.append(out)
-                try:
-                    parsed = parse_structured(out.content, schema)
-                except StructuredOutputError as exc:
-                    if attempt == self._structured_retries:
-                        raise
-                    prompt = (
-                        f"Your previous reply was not valid JSON for the schema: {exc}. "
-                        "Reply again with the JSON document only."
+        async with self._turn_lock:
+            try:
+                for attempt in range(self._structured_retries + 1):
+                    out = await self._ask_unlocked(
+                        "agent.run", partial(self._base_payload, ask, prompt), prompt, audit=False
                     )
-                    continue
-                reply = _merged(attempts, content=out.content, structured_output=parsed)
-                self._audit(
-                    input,
-                    content=out.content,
-                    usage=reply.usage.as_dict() if reply.usage != Usage() else None,
-                )
-                return reply
-        except BaseException as exc:
-            self._audit(input, error=exc)
-            raise
+                    attempts.append(out)
+                    try:
+                        parsed = parse_structured(out.content, schema)
+                    except StructuredOutputError as exc:
+                        if attempt == self._structured_retries:
+                            raise
+                        prompt = (
+                            f"Your previous reply was not valid JSON for the schema: {exc}. "
+                            "Reply again with the JSON document only."
+                        )
+                        continue
+                    reply = _merged(attempts, content=out.content, structured_output=parsed)
+                    self._audit(
+                        input,
+                        content=out.content,
+                        usage=reply.usage.as_dict() if reply.usage != Usage() else None,
+                    )
+                    return reply
+            except BaseException as exc:
+                self._audit(input, error=exc)
+                raise
         raise AssertionError("unreachable")
 
     async def _turn(self, instructions: str | None, input: str, *, audit: bool = True) -> Reply:
@@ -546,23 +570,33 @@ class Agent:
         *,
         audit: bool = True,
     ) -> Reply:
-        started = time.monotonic()
         async with self._turn_lock:
-            try:
-                data = await (await self._ensure_process()).request(
-                    command, payload(), timeout=self._wait_timeout()
-                )
-            except SidecarCommandError as exc:
-                error: BaseException = AgentError(str(exc))
-                if audit:
-                    self._audit(input, error=error)
-                raise error from exc
-            except BaseException as exc:
-                if audit:
-                    self._audit(input, error=exc)
-                raise
-            reply = _reply(data, started)
-            self.messages = reply.messages
+            return await self._ask_unlocked(command, payload, input, audit=audit)
+
+    async def _ask_unlocked(
+        self,
+        command: str,
+        payload: Callable[[], dict[str, Any]],
+        input: str,
+        *,
+        audit: bool = True,
+    ) -> Reply:
+        started = time.monotonic()
+        try:
+            data = await (await self._ensure_process()).request(
+                command, payload(), timeout=self._wait_timeout()
+            )
+        except SidecarCommandError as exc:
+            error: BaseException = AgentError(str(exc))
+            if audit:
+                self._audit(input, error=error)
+            raise error from exc
+        except BaseException as exc:
+            if audit:
+                self._audit(input, error=exc)
+            raise
+        reply = _reply(data, started)
+        self.messages = reply.messages
         if audit:
             self._audit(input, content=reply.content, usage=_audit_usage(data))
         return reply
@@ -570,6 +604,7 @@ class Agent:
     def _stream(self, instructions: str | None, input: str) -> EventStream:
         events: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         outcome = _Streamed()
+        task: asyncio.Task[None] | None = None
 
         def deliver(record: Record) -> None:
             event = record.get("event")
@@ -593,6 +628,10 @@ class Agent:
                         error = AgentError(str(exc))
                         outcome.error = error
                         self._audit(input, error=error)
+                    except asyncio.CancelledError as exc:
+                        outcome.error = exc
+                        self._audit(input, error=exc)
+                        raise
                     except BaseException as exc:  # noqa: BLE001 — re-raised once the stream drains
                         outcome.error = exc
                         self._audit(input, error=exc)
@@ -609,21 +648,31 @@ class Agent:
             finally:
                 events.put_nowait(None)
 
+        async def close_stream() -> None:
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
         async def generate() -> AsyncIterator[AgentEvent]:
+            nonlocal task
             task = asyncio.create_task(work(), name="pi2py-agent-run")
-            while True:
-                event = await events.get()
-                if event is None:
-                    break
-                yield event
-            # A stream abandoned early simply stops — work() keeps running to
-            # completion (its audit entry still lands).
-            await task
+            try:
+                while True:
+                    event = await events.get()
+                    if event is None:
+                        break
+                    yield event
+                await task
+            finally:
+                await close_stream()
             if outcome.error is not None:
                 raise outcome.error
 
         return EventStream(
-            generate(), lambda stream: _reply(outcome.data, outcome.started, stream.collected)
+            generate(),
+            lambda stream: _reply(outcome.data, outcome.started, stream.collected),
+            close=close_stream,
         )
 
     async def _ensure_process(self) -> ProcessHandle:
@@ -636,7 +685,7 @@ class Agent:
     def _continue_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"sessionId": self._id}
         if self._run_timeout is not None:
-            payload["timeoutSeconds"] = self._wait_timeout()
+            payload["timeoutSeconds"] = self._run_timeout
         return payload
 
     def _wait_timeout(self) -> float | None:

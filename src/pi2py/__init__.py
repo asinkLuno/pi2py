@@ -1,7 +1,6 @@
 r"""pi2py — call pi's agent runtime (@earendil-works/pi-agent-core) from Python.
 
 The transport layer handles node discovery, first-run sidecar install, and
-The transport layer handles node discovery, first-run sidecar install, and
 the asyncio JSONL client :class:`PiProcess`. On top of it, :class:`Agent`
 holds a conversation with a pi agent over any models.json provider —
 ``await`` :meth:`Agent.prompt` returns a :class:`Reply`, :meth:`Agent.stream`

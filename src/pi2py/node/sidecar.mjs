@@ -451,10 +451,9 @@ async function createExtensionHost(entries, cwd) {
     activeTools: new Set(),
     knownTools: new Set(),
   };
-  // Run-varying values (model, system prompt) are per-call, not host fields:
-  // hosts are shared across concurrent session runs, so mutable fields would
-  // let one run overwrite another's values. toolsForRun swaps this object
-  // synchronously right before the emit that consumes it.
+  // Run-varying values (model, system prompt) are scoped to one serialized
+  // `toolsForRun` invocation so concurrent sessions sharing a host never
+  // overwrite each other's values across `await runner.emitBeforeAgentStart`.
   let currentRun = { model: undefined, systemPrompt: "" };
   let thinkingLevel = "off";
   runner.bindCore(
@@ -510,21 +509,29 @@ async function createExtensionHost(entries, cwd) {
   // forceSystemPrompt semantics: the handler-returned prompt becomes the
   // entire system message). Then the active extension tools are wrapped
   // with the runner's context (cwd, session, UI) for pi-agent-core.
-  host.toolsForRun = async (input, model, systemPrompt) => {
-    currentRun = { model, systemPrompt: systemPrompt ?? "" };
-    const { systemPromptOptions } = await runner.emitBeforeAgentStart(
-      { messageType: "user", prompt: input },
-      { cwd },
-    );
-    currentRun = { model: undefined, systemPrompt: "" };
-    activateNewExtensionTools(host);
-    const registered = runner
-      .getAllRegisteredTools()
-      .filter(({ definition }) => host.activeTools.has(definition.name));
-    return {
-      tools: wrapRegisteredTools(registered, runner),
-      systemPrompt: systemPromptOptions.forceSystemPrompt,
-    };
+  let runChain = Promise.resolve();
+  host.toolsForRun = (input, model, systemPrompt) => {
+    const run = runChain.then(async () => {
+      currentRun = { model, systemPrompt: systemPrompt ?? "" };
+      try {
+        const { systemPromptOptions } = await runner.emitBeforeAgentStart(
+          { messageType: "user", prompt: input },
+          { cwd },
+        );
+        activateNewExtensionTools(host);
+        const registered = runner
+          .getAllRegisteredTools()
+          .filter(({ definition }) => host.activeTools.has(definition.name));
+        return {
+          tools: wrapRegisteredTools(registered, runner),
+          systemPrompt: systemPromptOptions.forceSystemPrompt,
+        };
+      } finally {
+        currentRun = { model: undefined, systemPrompt: "" };
+      }
+    });
+    runChain = run.catch(() => {});
+    return run;
   };
   host.close = async () => {
     await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -564,11 +571,10 @@ async function closeAllExtensionHosts() {
 }
 
 // --- resident agents -------------------------------------------------------
-// A caller's `sessionId` names its agent here. agent.run reuses the agent
-// resident under that id (its in-memory transcript continues) and otherwise
-// builds one that replays `messages[]`. Keeping the agent lets agent.steer
-// reach a turn in flight and agent.continue drain a queued follow-up. The
-// caller still owns the transcript (every reply echoes it back), so an
+// A caller's `sessionId` names its latest agent here. agent.run constructs a
+// fresh agent replaying `messages[]` and stores it under `sessionId` so
+// agent.steer can reach a turn in flight and agent.continue can drain a queued
+// follow-up. The caller owns the transcript (every reply echoes it back), so an
 // entry evicted by the LRU cap only costs steer/continue, never history.
 const MAX_RESIDENT_SESSIONS = 64;
 const residentAgents = new Map(); // sessionId -> { agent, model }
