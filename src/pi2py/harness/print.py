@@ -136,6 +136,10 @@ class HarnessPrinter:
     def _refresh(self, field: str) -> None:
         self._region.update(self._renderable(field))
 
+    def close(self) -> None:
+        """Stop any active live region."""
+        self._stop_live()
+
     def _stop_live(self) -> None:
         self._region.stop()
         self._streaming = ""

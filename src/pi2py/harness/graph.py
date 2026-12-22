@@ -162,12 +162,16 @@ class RunDeps:
 
     run: Run
     harness: Harness[Any, Any, Any]
+    on_event: Callable[[dict[str, Any]], None] | None = None
 
     def emit(self, event: dict[str, Any]) -> None:
-        """Tell the harness's listener about something that just got recorded."""
+        """Tell the harness's listener (and any per-run listener) about an event."""
+        payload = {"run_id": self.run.id, **event}
         listener = self.harness.on_event
         if listener is not None:
-            listener({"run_id": self.run.id, **event})
+            listener(payload)
+        if self.on_event is not None:
+            self.on_event(payload)
 
 
 class NodeContext[StateT = Any, InputT = Any]:
@@ -443,27 +447,29 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         """
         run = Run(id=len(self._runs) + 1)
         self._runs.append(run)
-        deps = RunDeps(run, self)
+        printer = HarnessPrinter(self) if verbose else None
+        deps = RunDeps(run, self, on_event=printer.handle if printer is not None else None)
         if state is None and self.state_type is not type(None):
             state = self.state_type()
         try:
-            with HarnessPrinter(self).installed(verbose):
-                try:
-                    async with self.build().iter(
-                        state=state, deps=deps, inputs=cast("InputT", inputs)
-                    ) as graph_run:
+            try:
+                async with self.build().iter(
+                    state=state, deps=deps, inputs=cast("InputT", inputs)
+                ) as graph_run:
+                    batch = await graph_run.next()
+                    while not isinstance(batch, EndMarker):
                         batch = await graph_run.next()
-                        while not isinstance(batch, EndMarker):
-                            batch = await graph_run.next()
-                    run.status, run.output = "completed", batch.value
-                    deps.emit(
-                        {"type": "run_finished", "status": "completed", "output": run.output}
-                    )
-                except BaseException as e:
-                    run.status, run.error = "failed", f"{type(e).__name__}: {e}"
-                    deps.emit({"type": "run_finished", "status": "failed", "error": run.error})
-                    raise
+                run.status, run.output = "completed", batch.value
+                deps.emit(
+                    {"type": "run_finished", "status": "completed", "output": run.output}
+                )
+            except BaseException as e:
+                run.status, run.error = "failed", f"{type(e).__name__}: {e}"
+                deps.emit({"type": "run_finished", "status": "failed", "error": run.error})
+                raise
         finally:
+            if printer is not None:
+                printer.close()
             self._drop_session_agents(run.id)
         return run
 
@@ -493,6 +499,11 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         that already holds that conversation — but only if the ask's resolved
         configuration still matches the one the agent was built with."""
         async with self._agent_lock:
+            if isinstance(self._process, PiProcess) and not self._process.alive:
+                dead, self._process = self._process, None
+                self._agents.clear()
+                self._session_cfgs.clear()
+                await dead.close()
             if session_key is not None:
                 cached = self._agents.get(session_key)
                 if cached is not None:

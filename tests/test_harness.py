@@ -644,3 +644,83 @@ async def test_failed_process_start_leaves_no_process_behind(
     with pytest.raises(RuntimeError, match="no node"):
         await h.run(None)
     assert h._process is None  # a failed start does not leave a broken instance
+
+
+async def test_concurrent_verbose_runs_do_not_mutate_harness_on_event(
+    h: Harness[State, str, str],
+) -> None:
+    """verbose=True must attach its printer per run without mutating harness.on_event."""
+    import asyncio
+
+    seen_listeners: list[Any] = []
+    events: list[dict[str, Any]] = []
+    h.on_event = events.append
+    original_listener = h.on_event
+
+    @h.step
+    async def slow(ctx: NodeContext[State, str]) -> str:
+        seen_listeners.append(h.on_event)
+        await asyncio.sleep(0.02)
+        return f"ok:{ctx.inputs}"
+
+    h.add(h.edge_from(h.start_node).to(slow), h.edge_from(slow).to(h.end_node))
+    r1, r2 = await asyncio.gather(h.run("a", verbose=True), h.run("b", verbose=True))
+    assert (r1.output, r2.output) == ("ok:a", "ok:b")
+    assert all(listener is original_listener for listener in seen_listeners)
+    assert h.on_event is original_listener
+    assert len([e for e in events if e["type"] == "run_finished"]) == 2
+
+
+async def test_harness_replaces_dead_sidecar_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If Harness's own PiProcess dies, the next run must close it and spawn a fresh one."""
+    import pi2py.harness.graph as graph_mod
+    from pi2py.transport import PiProcess
+
+    spawned: list[FakePiProcess] = []
+
+    class FakePiProcess(PiProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self._fake_alive = False
+            self.closed = False
+            spawned.append(self)
+
+        @property
+        def alive(self) -> bool:
+            return self._fake_alive
+
+        async def start(self) -> None:
+            self._fake_alive = True
+
+        async def request(self, command, payload=None, *, timeout=None, on_event=None):  # noqa: ASYNC109
+            return {
+                "content": f"from-{len(spawned)}",
+                "messages": [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}],
+                "newMessages": [],
+            }
+
+        async def close(self, timeout: float = 5.0) -> None:  # noqa: ASYNC109
+            self._fake_alive = False
+            self.closed = True
+
+    monkeypatch.setattr(graph_mod, "PiProcess", FakePiProcess)
+    h = Harness(
+        state_type=State,
+        output_type=str,
+        settings=HarnessSettings(
+            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}
+        ),
+    )
+    work = h.ai("work", "do")
+    h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
+
+    first = await h.run(None)
+    assert first.output == "from-1"
+    # Simulate sidecar crash
+    spawned[0]._fake_alive = False
+    second = await h.run(None)
+    assert second.output == "from-2"
+    assert spawned[0].closed
+    assert len(spawned) == 2
