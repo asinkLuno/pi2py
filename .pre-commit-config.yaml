@@ -21,7 +21,7 @@ repos:
         require_serial: true
       - id: vulture
         name: vulture
-        entry: scripts/hooks/run.sh uv run vulture src/pi2py --ignore-names 'status_code,continue_run,drain,reset,steer,cache_read_tokens,cache_write_tokens,input_tokens,output_tokens,reasoning_tokens,total_tokens,model_config,_provider_id_from_key,settings_customise_sources,ai,created_at,exc_info,finished_at,started_at,do_GET,log_message,daemon_threads,_api_non_empty,_expand,api,api_key,base_url,compat,headers,session_header,reasoning,node_version,exit_code,tool_calls,retryable,from_env,status,route,chain,node_ids,runs,installed,cache_read,cache_write,_base_url_non_empty,tool_definition'
+        entry: scripts/hooks/run.sh uv run vulture src/pi2py --ignore-names 'status_code,continue_run,drain,reset,steer,cache_read_tokens,cache_write_tokens,input_tokens,output_tokens,reasoning_tokens,total_tokens,model_config,_provider_id_from_key,ai,created_at,exc_info,finished_at,started_at,_api_non_empty,_expand,api,api_key,base_url,compat,headers,session_header,reasoning,node_version,exit_code,tool_calls,retryable,status,route,chain,node_ids,runs,installed,cache_read,cache_write,_base_url_non_empty,tool_definition'
         language: system
         types: [python]
         pass_filenames: false
