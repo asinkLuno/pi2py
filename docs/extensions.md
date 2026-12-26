@@ -37,3 +37,5 @@ reply = await agent.prompt("找一下 Agent 类在哪里定义")
 ## 不支持的部分
 
 扩展的命令（`/fff-mode`、`/fff-health` 等）、`@` 文件补全、状态栏 / 自定义渲染依赖 pi 的交互式 TUI，pi2py 的 headless sidecar 不暴露这些界面；插件提供的工具和上述生命周期钩子可用。`before_agent_start` 返回 `message`（向上下文注入消息）不支持，返回 `systemPrompt` 支持覆盖该轮系统提示。扩展的配置（如 `~/.pi/agent/pi-fff.json`、`PI_FFF_MODE` 环境变量）按插件自己的规则读取。
+
+只想给模型加指令、不需要装扩展包的话，用 [Skills](skills.md) 更轻。

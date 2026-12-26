@@ -25,7 +25,7 @@ asyncio.run(main())
 
 ## 指定模型
 
-`model` 是 `provider/model`；只有一个 provider 提供该模型时也可以只写 `model`。provider 有三种来源：
+`model` 是 `provider/model`；只有一个 provider 提供该模型时也可以只写 `model`。provider 有三种来源（字段与解析规则见 [模型配置](models.md)）：
 
 | 写法 | 含义 |
 | --- | --- |

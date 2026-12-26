@@ -1,6 +1,6 @@
 # 模型配置
 
-pi2py 自己不维护模型列表：模型由 **provider** 定义，provider 来自 pi 的 `models.json`，或者你在代码里内联。这页讲两种写法的字段、`${VAR}` 展开，以及 `"provider/model"` 怎么被解析。
+pi2py 自己不维护模型列表：模型由 **provider** 定义，provider 来自 pi 的 `models.json`，或者你在代码里内联。这页讲两种写法的字段、`${VAR}` 展开，以及 `"provider/model"` 怎么被解析；怎么把模型交给 `Agent` 见 [Agent 用法](agent.md)。
 
 ## 模型从哪来
 

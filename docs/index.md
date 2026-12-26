@@ -70,19 +70,23 @@ PROVIDER = {
 agent = Agent(model="dots3-note-prev", provider=PROVIDER)  # 已指定 provider，model 写裸 id
 ```
 
-## 能做什么
+## 文档地图
 
-| 需求 | 入口 | 文档 |
+文档按阅读顺序分四组。第一次用，把「基础」读完就能跑起来；要加能力时按顺序看「扩展 Agent」；写进项目前过一遍「工程实践」；「原理」在需要判断行为或排查故障时再查。
+
+| 组 | 页面 | 回答什么问题 |
 | --- | --- | --- |
-| 单次调用、流式事件、结构化输出、多轮会话、steer / continue、超时控制 | `Agent`（asyncio） | [Agent 用法](agent.md) |
-| 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](tools-mcp.md) |
-| 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](skills.md) |
-| 把多个 AI 节点与函数节点编成图，带缓存与会话 | `pi2py.harness.Harness` | [Harness](harness.md) |
-| 把这些用对：生命周期、配置、对话、工具、超时、部署 | — | [最佳实践](best-practices.md) |
-| 模型从哪来、provider 字段、`provider/model` 解析 | — | [模型配置](models.md) |
-| 已经出错了：按症状查原因与处理办法 | — | [故障排查](troubleshooting.md) |
-| 不调真实模型测试你的 agent 程序 | — | [测试](testing.md) |
-| sidecar 如何启动、协议、故障处理 | — | [Sidecar 机制](sidecar.md) |
+| 基础 | [Agent 用法](agent.md) | 一次调用、流式事件、多轮会话、steer / continue、超时控制怎么写 |
+| 基础 | [模型配置](models.md) | 模型从哪来、provider 字段、`provider/model` 怎么被解析 |
+| 扩展 Agent | [工具：内联](tools.md) | 让模型调用你进程里的 Python 函数 |
+| 扩展 Agent | [工具：MCP](tools-mcp.md) | 让模型调用独立的 MCP server |
+| 扩展 Agent | [扩展（pi 插件）](extensions.md) | 复用 pi 生态已有的扩展包 |
+| 扩展 Agent | [Skills](skills.md) | 按需加载的专门指令 |
+| 扩展 Agent | [Harness：图编排](harness.md) | 把多个 AI 节点与函数节点编成带缓存的图 |
+| 工程实践 | [最佳实践](best-practices.md) | 生命周期、配置、对话、工具、超时、部署怎么用对 |
+| 工程实践 | [测试](testing.md) | 不调真实模型怎么测你的 agent 程序 |
+| 工程实践 | [故障排查](troubleshooting.md) | 已经出错了：按症状查原因与处理办法 |
+| 原理 | [Sidecar 机制](sidecar.md) | sidecar 如何启动、协议长什么样、出错时怎么处理 |
 
 ## 构建文档
 
