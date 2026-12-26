@@ -28,7 +28,8 @@ nav:
   - 工具：MCP: tools-mcp.md
   - 扩展（pi 插件）: extensions.md
   - Skills: skills.md
-  - Harness（图 + 数据库）: harness.md
+  - Harness: harness.md
+  - 最佳实践: best-practices.md
   - Sidecar 机制: sidecar.md
 
 markdown_extensions:

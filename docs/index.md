@@ -77,7 +77,8 @@ agent = Agent(model="dianxian-note/dots3-note-prev", provider=PROVIDER)
 | 单次调用、流式事件、结构化输出、多轮会话、steer / continue、超时控制 | `Agent`（asyncio） | [Agent 用法](agent.md) |
 | 让模型调用你自己的工具（数据库、浏览器……） | `Agent(mcp_servers=[...])` | [工具：MCP](tools-mcp.md) |
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](skills.md) |
-| 把多个 AI 节点与函数节点编成图，执行记录入库、可重跑、可可视化 | `pi2py.harness.Harness` | [Harness](harness.md) |
+| 把多个 AI 节点与函数节点编成图，带缓存与会话 | `pi2py.harness.Harness` | [Harness](harness.md) |
+| 把这些用对：生命周期、配置、对话、工具、超时、部署 | — | [最佳实践](best-practices.md) |
 | sidecar 如何启动、协议、故障处理 | — | [Sidecar 机制](sidecar.md) |
 
 ## 构建文档
