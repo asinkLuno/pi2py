@@ -67,7 +67,7 @@ PROVIDER = {
     ],
 }
 
-agent = Agent(model="dianxian-note/dots3-note-prev", provider=PROVIDER)
+agent = Agent(model="dots3-note-prev", provider=PROVIDER)  # 已指定 provider，model 写裸 id
 ```
 
 ## 能做什么
@@ -79,6 +79,9 @@ agent = Agent(model="dianxian-note/dots3-note-prev", provider=PROVIDER)
 | 按需加载的专门指令 | `Agent(skills=[...])` | [Skills](skills.md) |
 | 把多个 AI 节点与函数节点编成图，带缓存与会话 | `pi2py.harness.Harness` | [Harness](harness.md) |
 | 把这些用对：生命周期、配置、对话、工具、超时、部署 | — | [最佳实践](best-practices.md) |
+| 模型从哪来、provider 字段、`provider/model` 解析 | — | [模型配置](models.md) |
+| 已经出错了：按症状查原因与处理办法 | — | [故障排查](troubleshooting.md) |
+| 不调真实模型测试你的 agent 程序 | — | [测试](testing.md) |
 | sidecar 如何启动、协议、故障处理 | — | [Sidecar 机制](sidecar.md) |
 
 ## 构建文档

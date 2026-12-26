@@ -24,12 +24,15 @@ theme:
 nav:
   - 首页: index.md
   - Agent 用法: agent.md
+  - 模型配置: models.md
   - 工具：内联: tools.md
   - 工具：MCP: tools-mcp.md
   - 扩展（pi 插件）: extensions.md
   - Skills: skills.md
   - Harness: harness.md
   - 最佳实践: best-practices.md
+  - 故障排查: troubleshooting.md
+  - 测试: testing.md
   - Sidecar 机制: sidecar.md
 
 markdown_extensions:
