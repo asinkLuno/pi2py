@@ -18,7 +18,6 @@ from pathlib import Path
 import platformdirs
 
 from pi2py._node import find_node
-from pi2py.config import Pi2pyConfig
 from pi2py.errors import Pi2pyError
 
 LOCK_FILES = ("package.json", "package-lock.json")
@@ -68,13 +67,7 @@ def _sync_script_if_stale(directory: Path) -> None:
 
 
 def sidecar_cache_dir() -> Path:
-    """Where the installed sidecar (with node_modules) lives.
-
-    $PI2PY_SIDECAR_DIR overrides the default cache location (useful for
-    tests and for sharing one install across projects).
-    """
-    if override := Pi2pyConfig().sidecar_dir:
-        return override
+    """Where the installed sidecar (with node_modules) lives by default."""
     return platformdirs.user_cache_path("pi2py") / f"sidecar-{_sidecar_hash()}"
 
 
@@ -117,9 +110,12 @@ def _run_npm_ci(directory: Path) -> None:
         )
 
 
-def ensure_sidecar() -> Path:
-    """Return a cache dir containing sidecar.mjs + node_modules, installing on first use."""
-    target = sidecar_cache_dir()
+def ensure_sidecar(directory: Path | None = None) -> Path:
+    """Return a dir containing sidecar.mjs + node_modules, installing on first use.
+
+    ``directory`` picks the location; ``None`` means :func:`sidecar_cache_dir`.
+    """
+    target = directory if directory is not None else sidecar_cache_dir()
     if (target / ".complete").is_file() and _dir_matches_lock(target):
         _sync_script_if_stale(target)
         return target
@@ -146,7 +142,7 @@ def ensure_sidecar() -> Path:
                     raise SidecarInstallError(
                         f"refusing to replace {target}: it exists but is not a "
                         "pi2py sidecar directory (missing sidecar.mjs/package.json). "
-                        "Point PI2PY_SIDECAR_DIR at an empty or pi2py-owned directory."
+                        "Point sidecar_dir at an empty or pi2py-owned directory."
                     ) from None
                 shutil.rmtree(target, ignore_errors=True)
                 staging.rename(target)

@@ -99,16 +99,18 @@ pi 没有 schema 模式，pi2py 把 JSON Schema 写进 system prompt，回复在
 | `mcp_servers` | [工具：MCP](tools-mcp.md) |
 | `extensions` / `include_default_extensions` / `cwd` | [扩展：pi 插件](extensions.md)（默认加载已安装的 `billion-context`、`pi-hashline-edit-pro`） |
 | `name` + `audit_dir` | 每轮写一条审计记录到 `<audit_dir>/<name>-<时间戳>-<id>.jsonl`（输入、输出、用量或错误） |
-| `process` | 指定一个已启动的 `PiProcess`（同样绑定当前事件循环）；不传则用共享的那个（每个事件循环一个） |
+| `process` | 指定一个已启动的 `PiProcess`（同样绑定当前事件循环）；不传则用共享的那个（每个事件循环、每组 `node_path`/`sidecar_dir` 一个） |
 
 `prompt(input, skill=...)` 把某个 SKILL.md 的正文强制注入这一轮，之后的对话不受影响（见 [Skills](skills.md)）。
 
 ## 运行环境
 
-| 环境变量 | 作用 |
+| 参数 | 作用 |
 | --- | --- |
-| `PI2PY_NODE` | 钉死 Node.js 可执行文件路径；设了就不再搜索 |
-| `PI2PY_SIDECAR_DIR` | 覆盖 sidecar 安装目录（默认在平台用户缓存目录下，Linux 通常为 `~/.cache/pi2py/sidecar-<hash>/`） |
+| `node_path` | 钉死 Node.js 可执行文件路径；传了就不再搜索 |
+| `sidecar_dir` | 指定 sidecar 安装目录（默认在平台用户缓存目录下，Linux 通常为 `~/.cache/pi2py/sidecar-<hash>/`） |
+
+pi2py 不读环境变量、`.env` 或配置文件；这些值由调用方从自己的配置系统取出来传进来。
 
 ## 异常
 

@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from rich.console import Console
 
-    from pi2py.config import ThinkingLevel
+    from pi2py.agent import ThinkingLevel
     from pi2py.model import Provider
     from pi2py.tools import Tool
 
@@ -615,7 +615,9 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                         )
                     return cached
             if self._process is None:
-                self._process = PiProcess()
+                self._process = PiProcess(
+                    node_path=self.settings.node_path, sidecar_dir=self.settings.sidecar_dir
+                )
                 try:
                     await self._process.start()
                 except BaseException:

@@ -19,7 +19,6 @@ from pi2py.agent import (
     ThinkingLevel,
     Usage,
 )
-from pi2py.config import Pi2pyConfig
 from pi2py.errors import Pi2pyError
 from pi2py.model import (
     ModelInfo,
@@ -54,7 +53,6 @@ __all__ = [
     "ModelRegistry",
     "ModelResolutionError",
     "NodeNotFoundError",
-    "Pi2pyConfig",
     "Pi2pyError",
     "PiProcess",
     "PiProcessError",

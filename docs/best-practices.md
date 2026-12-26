@@ -105,15 +105,15 @@ MCP 工具：`env` 会整体替换继承的环境变量而不是合并，需要 
 - `reply.usage.cost` 由模型配置里的 `cost` 乘以 token 数得出；models.json 里 `cost` 填 0 则恒为 0。要算钱就把真实价格写进配置。
 - 需要看协议级流量时 `PiProcess(on_record=lambda direction, record: ...)` 能看到每条收发的记录；`process.stderr_tail` 保存 sidecar 最近的 stderr，崩溃排错先看它。
 
-## Harness：配置来源、会话与缓存
+## Harness：设置、会话与缓存
 
-- `HarnessSettings()` 是纯 pydantic 模型，**不读**环境变量、`.env` 或 `pi2py.toml`；需要这些来源必须显式 `HarnessSettings.from_env()`。正因为它不读环境，才能原样嵌进你自己的 `BaseSettings`。
+- `HarnessSettings` 是纯 pydantic 模型，pi2py 没有配置系统：环境变量、`.env`、配置文件由你的应用自己加载，再 `HarnessSettings.model_validate(...)` 传入。
 - `session=True`（节点级或 `ask(..., session=True)`）让同一 run 内同一节点复用一个 `Agent`，多次 `ask` 共享对话；但会话 agent 固定第一次的配置，之后同一节点改了 model / tools 会抛 `HarnessError`。只有真正需要上下文延续的节点才开。
 - 节点缓存按**节点 id + 输入 + 状态 + 模型**命中，prompt 文本不在键里：改了 prompt 不会让旧缓存失效，调 prompt 时清缓存或换节点 id。缓存命中的节点不会重新执行，所以可缓存节点必须是纯函数。
 - `verbose=True` 只作用于那一次 `run`；同一 harness 同一时刻只跑一个 run。
 
 ## 部署环境
 
-- 需要 Python ≥ 3.15、Node ≥ 22.19.0，首次使用会 `npm ci`（最长 600 s）到用户缓存目录。容器或 CI 里先跑任意一次 `prompt` 预热，或把 `PI2PY_SIDECAR_DIR` 指向挂载的缓存卷，避免首个请求等安装。
-- 用 `PI2PY_NODE` 钉死 Node 路径，不依赖 PATH 搜索。
+- 需要 Python ≥ 3.15、Node ≥ 22.19.0，首次使用会 `npm ci`（最长 600 s）到用户缓存目录。容器或 CI 里先跑任意一次 `prompt` 预热，或把 `sidecar_dir` 指向挂载的缓存卷（提前调用 `ensure_sidecar(该目录)` 预装），避免首个请求等安装。
+- 用 `node_path` 钉死 Node 路径，不依赖 PATH 搜索。
 - 默认扩展只加载 `~/.pi/agent/npm/node_modules` 里已安装的 `billion-context`、`pi-hashline-edit-pro`，没装就跳过。扩展是本地代码，只加载信任的包；不需要就 `include_default_extensions=False`。

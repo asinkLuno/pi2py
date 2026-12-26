@@ -101,10 +101,10 @@ pi-ai 按 provider 的差异调整请求格式，这些开关只在服务端与 
 
 ## 在 Harness 里配置
 
-`HarnessSettings.from_env()` 读取的 `pi2py.toml` 里，`[providers.<id>]` 的键就是 provider id，字段用 snake_case：
+`HarnessSettings.providers` 里 `<id>` 就是 provider id，字段用 snake_case：
 
 ```toml
-[providers.dianxian-note]
+[agent.providers.dianxian-note]
 base_url = "https://note.example/v1"
 api_key = "${DIANXIAN_API_KEY}"
 models = [{ id = "dots3-note-prev", reasoning = true }]

@@ -13,7 +13,6 @@ OpenAI chat-completions SSE endpoint:
 
 import asyncio
 import json
-import os
 import shutil
 import threading
 import time
@@ -30,7 +29,7 @@ if TYPE_CHECKING:
     from pi2py.tools import Toolset
     from pi2py.transport import Record
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 

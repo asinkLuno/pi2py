@@ -12,7 +12,7 @@ from conftest import PROVIDER, FakeOpenAI
 
 from pi2py import Agent, McpServer, SidecarCommandError
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 TEST_SERVER = McpServer(command=sys.executable, args=[str(Path(__file__).parent / "mcp_server.py")])

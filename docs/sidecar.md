@@ -23,8 +23,8 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 `PiProcess.start()` 做三件事：
 
 1. **`find_node()`**：定位一个 Node ≥ 22.19.0（pi 的要求）。搜索顺序：
-   `$PI2PY_NODE`（设了就只认它）→ `PATH` → nvm（取最新）→ volta → asdf shim → `/usr/local/bin`、`/usr/bin`、`/opt/homebrew/bin` → fnm（取最新）。每个候选跑 `node --version` 验证，结果按路径缓存；全部失败时抛 `NodeNotFoundError`，错误信息列出每个候选被拒绝的原因。
-1. **`ensure_sidecar()`**：缓存目录 `platformdirs` 用户缓存目录（Linux 通常为 `~/.cache/pi2py/`）下的 `sidecar-<hash>/`（`hash` 是随 wheel 分发的三个文件 sidecar.mjs + package.json + package-lock.json 的内容哈希前 12 位，任一变化就自动换目录重装——只看锁文件的话，升级后缓存里会跑旧 sidecar 脚本）。命中 `.complete` 标记直接返回；否则把 wheel 内的三个文件拷进暂存目录，`npm ci --ignore-scripts --no-audit --no-fund`（600s 超时），写 `.complete` 后原子 rename 成正式目录。并发安装靠 rename 竞态裁决：输了的一方发现目标已完整就直接复用。
+   `PiProcess(node_path=...)`（传了就只认它）→ `PATH` → nvm（取最新）→ volta → asdf shim → `/usr/local/bin`、`/usr/bin`、`/opt/homebrew/bin` → fnm（取最新）。每个候选跑 `node --version` 验证，结果按路径缓存；全部失败时抛 `NodeNotFoundError`，错误信息列出每个候选被拒绝的原因。
+1. **`ensure_sidecar(directory)`**：`directory` 未指定时缓存目录 `platformdirs` 用户缓存目录（Linux 通常为 `~/.cache/pi2py/`）下的 `sidecar-<hash>/`（`hash` 是随 wheel 分发的三个文件 sidecar.mjs + package.json + package-lock.json 的内容哈希前 12 位，任一变化就自动换目录重装——只看锁文件的话，升级后缓存里会跑旧 sidecar 脚本）。命中 `.complete` 标记直接返回；否则把 wheel 内的三个文件拷进暂存目录，`npm ci --ignore-scripts --no-audit --no-fund`（600s 超时），写 `.complete` 后原子 rename 成正式目录。并发安装靠 rename 竞态裁决：输了的一方发现目标已完整就直接复用。
 1. **握手**：spawn `node sidecar.mjs`（cwd 为缓存目录），sidecar 自检 Node 版本后回发 `ready` 记录（协议版本 + Node 版本）。Python 校验协议号必须等于 2，15 秒超时或版本不符则 kill 进程并报错。
 
 ```mermaid
@@ -39,7 +39,7 @@ sequenceDiagram
 
     App->>PP: start()
     PP->>NS: find_node()
-    Note over NS: $PI2PY_NODE → PATH → nvm/volta/<br>asdf/fnm → 常见安装路径<br>逐个跑 node --version，要求 ≥ 22.19.0
+    Note over NS: node_path → PATH → nvm/volta/<br>asdf/fnm → 常见安装路径<br>逐个跑 node --version，要求 ≥ 22.19.0
     NS-->>PP: /path/to/node
     PP->>IS: ensure_sidecar()
     alt 缓存命中（.complete 存在）
@@ -58,7 +58,7 @@ sequenceDiagram
 ```
 
 !!! note
-`$PI2PY_SIDECAR_DIR` 可覆盖缓存目录（测试与多项目共享一份安装）；`$PI2PY_NODE` 可钉死 Node 路径。两者都来自 `Pi2pyConfig`（pydantic-settings）。
+`sidecar_dir` 可指定安装目录（测试与多项目共享一份安装）；`node_path` 可钉死 Node 路径。两者都是 `Agent` / `PiProcess` / `HarnessSettings` 的参数，pi2py 本身不读环境变量。
 
 ## 协议
 
@@ -110,7 +110,7 @@ sequenceDiagram
 - pi 包在 sidecar 里**懒加载**——`ping` 启动时很轻，首次 `agent.run` 才 import；扩展宿主也只在首次需要时加载。
 - provider 装配照搬 models.json 自定义条目：按 `api` 选择 `openai-completions` / `anthropic-messages` / `openai-responses` 的 API factory，`compat` 原样透传给每个模型；`sessionHeader` 指定的 header 会带上本次会话 id。
 - 命令内的异常（provider 配置错误、网络、模型报错）被 sidecar 捕获，变成 `success:false` 的响应——命令失败不会杀进程；只有 uncaughtException / unhandledRejection 才发 `fatal` 并退出。
-- **不同 session 并发，同一 session 串行**。不传 `process` 的 `Agent` 每个事件循环共用一个 `PiProcess`（`pi2py.transport.shared_process()`，首次使用时启动，随事件循环关闭而关闭）。
+- **不同 session 并发，同一 session 串行**。不传 `process` 的 `Agent` 每个事件循环、每组相同的 `node_path`/`sidecar_dir` 共用一个 `PiProcess`（`pi2py.transport.shared_process()`，首次使用时启动，随事件循环关闭而关闭）。
 
 ### 流式运行：`agent.run` + `stream: true`
 

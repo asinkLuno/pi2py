@@ -1,6 +1,7 @@
 """Harness end to end against a scripted sidecar: attempts, failure, events."""
 
 import json
+import tomllib
 from typing import TYPE_CHECKING, Any
 lazy from pathlib import Path
 
@@ -197,34 +198,8 @@ async def test_ai_node_without_any_model_is_a_clear_error() -> None:
         await h.run(None)
 
 
-def test_settings_resolve_model_from_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "pi2py.toml").write_text(
-        '[nodes.work]\nmodel = "cfg/model"\n[providers.dianxian-note]\napi = "openai-completions"\n'
-        'base_url = "https://x"\napi_key = "${DIANXIAN_API_KEY}"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DIANXIAN_API_KEY", "secret")
-    monkeypatch.setenv("PI2PY_MODEL", "env/model")
-    # Plain HarnessSettings() never reads PI2PY_* or pi2py.toml implicitly
-    assert HarnessSettings().model is None
-    assert HarnessSettings().providers == {}
-    # Explicit from_env() loads overrides > PI2PY_* > .env > pi2py.toml
-    assert HarnessSettings.from_env(model="arg/model").model == "arg/model"
-    assert HarnessSettings.from_env().model == "env/model"
-    settings = HarnessSettings.from_env()
-    assert settings.node("work").model == "cfg/model"
-    assert settings.providers["dianxian-note"].api_key == "secret"
-    assert HarnessSettings.from_env().providers["dianxian-note"].payload()["apiKey"] == "secret"
-
-
-def test_settings_embed_in_downstream_config_and_build_node_agents(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from pydantic import Field
-    from pydantic_settings import BaseSettings, SettingsConfigDict
-    from pydantic_settings.sources import TomlConfigSettingsSource
-
+def test_settings_embed_in_downstream_config_and_build_node_agents(tmp_path: Path) -> None:
+    # The downstream config owns loading (here: a TOML file); pi2py only sees a dict.
     cfg_file = tmp_path / "app.toml"
     cfg_file.write_text(
         '[agent]\nmodel = "prov/default"\n'
@@ -232,28 +207,11 @@ def test_settings_embed_in_downstream_config_and_build_node_agents(
         '[agent.nodes.translate]\nmodel = "prov/strong"\nmax_tokens = 4096\n',
         encoding="utf-8",
     )
-    # Even if PI2PY_MODEL is set in the environment, the downstream config owns loading.
-    monkeypatch.setenv("PI2PY_MODEL", "should-not-leak")
+    app = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
 
-    class AppSettings(BaseSettings):
-        model_config = SettingsConfigDict(toml_file=cfg_file)
-        agent: HarnessSettings = Field(default_factory=HarnessSettings)
-
-        @classmethod
-        def settings_customise_sources(
-            cls,
-            settings_cls,
-            init_settings,
-            env_settings,
-            dotenv_settings,
-            file_secret_settings,
-        ):
-            del env_settings, dotenv_settings, file_secret_settings
-            return (init_settings, TomlConfigSettingsSource(settings_cls, toml_file=cfg_file))
-
-    app = AppSettings()
-    default_agent = app.agent.agent("other")
-    translate_agent = app.agent.agent("translate", instructions="be crisp")
+    settings = HarnessSettings.model_validate(app["agent"])
+    default_agent = settings.agent("other")
+    translate_agent = settings.agent("translate", instructions="be crisp")
     assert default_agent._payload["model"] == "default"
     assert translate_agent._payload["model"] == "strong"
     assert translate_agent._payload["maxTokens"] == 4096
@@ -455,16 +413,6 @@ async def test_mcp_servers_reach_the_agent_and_a_node_replaces_them() -> None:
     default, own = (r["mcpServers"] for r in proc.requests)
     assert default == [shared.payload()]
     assert own == [browser.payload()]
-
-
-def test_mcp_servers_load_from_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "pi2py.toml").write_text(
-        '[[mcp_servers]]\nurl = "https://mcp.example/mcp"\ntool_prefix = "docs"\n', encoding="utf-8"
-    )
-    assert HarnessSettings.from_env().mcp_servers == [
-        McpServer(url="https://mcp.example/mcp", tool_prefix="docs")
-    ]
 
 
 async def test_session_asks_share_one_conversation(h: Harness[State, str, None]) -> None:
@@ -689,6 +637,9 @@ async def test_failed_process_start_leaves_no_process_behind(
     import pi2py.harness.graph as graph_mod
 
     class BrokenProcess:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
         async def start(self) -> None:
             raise RuntimeError("no node")
 
@@ -742,8 +693,8 @@ async def test_harness_replaces_dead_sidecar_process(
     spawned: list[FakePiProcess] = []
 
     class FakePiProcess(PiProcess):
-        def __init__(self) -> None:
-            super().__init__()
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
             self._fake_alive = False
             self.closed = False
             spawned.append(self)

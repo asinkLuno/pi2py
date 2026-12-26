@@ -2,7 +2,6 @@
 the model calls them (docs/tools.md)."""
 
 import json
-import os
 import shutil
 
 import pytest
@@ -26,7 +25,7 @@ from pi2py import (
 from pi2py.harness import HarnessError
 from pi2py.tools import Toolset, call_tool, tool_definition
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 

@@ -1,25 +1,19 @@
-"""Harness configuration: pure Pydantic models for global defaults + per-node overrides.
+"""Harness configuration: a pure Pydantic model for global defaults + per-node overrides.
 
-:class:`HarnessSettings` is a plain :class:`pydantic.BaseModel` so downstream
-applications can embed it directly inside their own configuration schema
-(TOML, ``.env``, CLI flags, etc.) without fighting a second config loader::
+:class:`HarnessSettings` reads nothing on its own — downstream applications
+own configuration loading and hand the values over, e.g. by nesting the
+model inside their own settings class::
 
-    class AppSettings(BaseSettings):
+    class AppConfig(BaseModel):
         agent: HarnessSettings = Field(default_factory=HarnessSettings)
-
-For standalone scripts that want ``PI2PY_*`` env vars / ``.env`` /
-``pi2py.toml`` loading, call :meth:`HarnessSettings.from_env` explicitly.
 """
 
 from pathlib import Path  # noqa: TC003 — pydantic resolves it at runtime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
-from pydantic_settings.sources import TomlConfigSettingsSource
 
-from pi2py.agent import Agent, McpServer
-from pi2py.config import ThinkingLevel  # noqa: TC001 — pydantic resolves it at runtime
+from pi2py.agent import Agent, McpServer, ThinkingLevel
 from pi2py.model import ModelRegistry, Provider
 from pi2py.tools import Tool  # noqa: TC001 — pydantic resolves it at runtime
 
@@ -60,8 +54,10 @@ class NodeSettings(BaseModel):
         return defaults.with_overrides(**vars(self))
 
 
-class _HarnessFields(BaseModel):
-    """Shared fields for :class:`HarnessSettings` and :class:`_EnvHarnessSettings`."""
+class HarnessSettings(BaseModel):
+    """Global defaults plus per-node overrides, plus where the Node sidecar comes from."""
+
+    model_config = ConfigDict(extra="ignore", arbitrary_types_allowed=True)
 
     model: str | None = None
     provider: Provider | None = None
@@ -78,29 +74,21 @@ class _HarnessFields(BaseModel):
     extensions: list[str | Path] = Field(default_factory=list)
     cwd: str | Path | None = None
     structured_retries: int | None = Field(default=None, ge=0)
+    node_path: str | None = None
+    """Node.js binary for the sidecar; ``None`` searches PATH and the usual install locations."""
+    sidecar_dir: Path | None = None
+    """Where the sidecar is installed; ``None`` uses the platform user cache directory."""
 
     @field_validator("providers", mode="before")
     @classmethod
     def _provider_id_from_key(cls, providers: Any) -> Any:
-        """``[providers.acme]`` is the provider's id unless the table says otherwise."""
+        """``{"acme": {...}}`` names the provider ``acme`` unless the entry says otherwise."""
         if isinstance(providers, dict):
             return {
                 key: {**value, "id": value.get("id", key)} if isinstance(value, dict) else value
                 for key, value in providers.items()
             }
         return providers
-
-
-class HarnessSettings(_HarnessFields):
-    """Global defaults plus per-node overrides; embeddable in downstream configs."""
-
-    model_config = ConfigDict(extra="ignore", arbitrary_types_allowed=True)
-
-    @classmethod
-    def from_env(cls, **overrides: Any) -> HarnessSettings:
-        """Load from (highest first) ``overrides``, ``PI2PY_*`` env vars, ``.env`` and ``pi2py.toml``."""
-        loaded = _EnvHarnessSettings(**overrides)
-        return cls.model_validate(vars(loaded))
 
     def node(self, node_id: str) -> NodeSettings:
         """The node's settings with every field it leaves unset filled from the harness defaults."""
@@ -165,35 +153,7 @@ class HarnessSettings(_HarnessFields):
             extensions=cfg.extensions or None,
             cwd=cfg.cwd,
             name=name or node_id,
+            node_path=self.node_path,
+            sidecar_dir=self.sidecar_dir,
             **extra,
-        )
-
-
-class _EnvHarnessSettings(BaseSettings, _HarnessFields):
-    """Standalone env/dotenv/toml loader backing :meth:`HarnessSettings.from_env`."""
-
-    model_config = SettingsConfigDict(
-        env_prefix="PI2PY_",
-        env_file=".env",
-        toml_file="pi2py.toml",
-        extra="ignore",
-        nested_model_default_partial_update=True,
-        arbitrary_types_allowed=True,
-    )
-
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        return (
-            init_settings,
-            env_settings,
-            dotenv_settings,
-            TomlConfigSettingsSource(settings_cls),
-            file_secret_settings,
         )

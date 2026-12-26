@@ -61,7 +61,7 @@ await agent.prompt("库里有多少用户？")  # 模型自己调 query，看到
 | `tool_prefix` | 给该 server 的工具名加前缀（`git_status`），消除跨 server 重名冲突；不传时同名后注册的会遮蔽先注册的，sidecar 会在 stderr 打告警 |
 | `tool_timeout` | 该 server 单次工具调用的秒数上限（必须 > 0），不设则用 MCP SDK 默认的 60 秒；超时的调用被取消，作为报错结果回给模型 |
 
-Harness 里同一个列表写在 `HarnessSettings.mcp_servers`（或 `pi2py.toml` 的 `[[mcp_servers]]`），`[nodes.<id>] mcp_servers` 可按节点替换，见 [Harness](harness.md)。
+Harness 里同一个列表写在 `HarnessSettings.mcp_servers`，`[nodes.<id>] mcp_servers` 可按节点替换，见 [Harness](harness.md)。
 
 ## 行为
 

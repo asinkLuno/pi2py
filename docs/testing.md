@@ -99,15 +99,7 @@ agent = Agent(model="fake-model", provider=fake.provider())
 
 测试会真正启动 sidecar，所以：
 
-- 在会话级 fixture 里把 `PI2PY_SIDECAR_DIR` 指向临时目录，避免污染用户缓存，也让测试在干净机器上可重复：
-
-  ```python
-  @pytest.fixture(scope="session", autouse=True)
-  def sidecar_env(tmp_path_factory: pytest.TempPathFactory) -> None:
-      os.environ["PI2PY_SIDECAR_DIR"] = str(tmp_path_factory.mktemp("sidecar"))
-  ```
-
-- 首次运行仍会 `npm ci`，耗时与网络有关；CI 里把它放进缓存。
+- 首次运行会 `npm ci` 到用户缓存目录，耗时与网络有关；CI 里把它放进缓存。
 
 - `pytest-asyncio` 设 `asyncio_mode = "auto"`，测试函数直接写 `async def`。
 

@@ -7,7 +7,6 @@ local Node scripts.
 
 import asyncio
 import json
-import os
 import shutil
 import stat
 import time
@@ -30,7 +29,7 @@ from pi2py._install import SidecarInstallError
 from pi2py._node import _candidates
 from pi2py.agent import AgentEvent, EventStream, Reply, Usage
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 REAL_SIDECAR = Path(__file__).resolve().parent.parent / "src" / "pi2py" / "node"
 
@@ -104,7 +103,7 @@ async def test_agent_recovers_after_initial_start_failure(
     assert REAL_SIDECAR.is_dir()
     monkeypatch.setattr(
         "pi2py.transport.PiProcess",
-        lambda: FlakyProcess(sidecar_dir=tmp_path),
+        lambda **kwargs: FlakyProcess(sidecar_dir=tmp_path),
     )
     agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"})
     with pytest.raises(PiProcessError, match="transient boot failure"):
@@ -436,10 +435,9 @@ async def test_send_awaits_stdin_drain(tmp_path: Path, monkeypatch: pytest.Monke
         assert drained == 1
 
 
-def test_ensure_sidecar_refuses_to_delete_a_foreign_override_dir(
+def test_ensure_sidecar_refuses_to_delete_a_foreign_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PI2PY_SIDECAR_DIR", str(tmp_path))
     (tmp_path / "not-ours.txt").write_text("user data\n", encoding="utf-8")
 
     def lose_rename_race(src: Path, dst: Path) -> None:
@@ -448,7 +446,7 @@ def test_ensure_sidecar_refuses_to_delete_a_foreign_override_dir(
     monkeypatch.setattr("pi2py._install._run_npm_ci", lambda _: None)
     monkeypatch.setattr(Path, "rename", lose_rename_race)
     with pytest.raises(SidecarInstallError, match="refusing to replace"):
-        ensure_sidecar()
+        ensure_sidecar(tmp_path)
     assert (tmp_path / "not-ours.txt").read_text(encoding="utf-8") == "user data\n"
 
 
@@ -556,7 +554,6 @@ async def test_print_response_stops_live_on_stream_error(
 def test_node_candidates_sort_nvm_versions_by_semver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("PI2PY_NODE", raising=False)
     monkeypatch.setattr("pi2py._node.shutil.which", lambda _: None)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
@@ -567,15 +564,14 @@ def test_node_candidates_sort_nvm_versions_by_semver(
         binary.write_text("#!/bin/sh\n", encoding="utf-8")
         binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
 
-    found = [p for p in _candidates() if str(nvm) in p]
+    found = [p for p in _candidates(None) if str(nvm) in p]
     versions = [Path(p).parent.parent.name for p in found]
     assert versions == ["v24.13.1", "v24.9.0", "v22.20.0", "v22.9.0"]
 
 
-def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
+def test_ensure_sidecar_updates_stale_script_in_a_given_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PI2PY_SIDECAR_DIR", str(tmp_path))
     (tmp_path / "sidecar.mjs").write_text("// stale script\n", encoding="utf-8")
     (tmp_path / "package.json").write_bytes(
         (
@@ -596,7 +592,7 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
         npm_called = True
 
     monkeypatch.setattr("pi2py._install._run_npm_ci", fake_npm)
-    result_dir = ensure_sidecar()
+    result_dir = ensure_sidecar(tmp_path)
     assert result_dir == tmp_path
     # Same lockfile means no expensive npm ci needed, yet stale sidecar.mjs is refreshed.
     assert not npm_called

@@ -69,24 +69,26 @@ async def score(ctx: NodeContext[State]) -> int:
 
 ## 配置
 
-`HarnessSettings()` 是纯 pydantic 模型，**不读**环境变量、`.env` 或 `pi2py.toml`，所以可以原样嵌进你自己的配置模型里。要这些来源时显式调用 `HarnessSettings.from_env()`，它的来源优先级：构造参数 > 环境变量（前缀 `PI2PY_`）> `.env` > 当前目录的 `pi2py.toml`。
+`HarnessSettings` 是纯 pydantic 模型，pi2py 没有配置系统：环境变量、`.env`、配置文件都由你的应用自己加载，再把结果交给 `HarnessSettings.model_validate(...)`，或直接以关键字参数构造。`tools` 是 Python 可调用对象，只能直接传值：`HarnessSettings(model=…, tools=[my_tool])`。
+
+下面是一份应用配置文件里 `[agent]` 段可能的样子，加载后 `HarnessSettings.model_validate(cfg["agent"])` 即可：
 
 ```toml
-# pi2py.toml
+[agent]
 model = "dianxian-note/dots3-note-prev"   # AI 节点的默认模型
 # 全局字段是所有 AI 节点的默认值；[nodes.<id>] 按节点覆盖
 
-[providers.dianxian-note]   # 键即 provider id；api 默认 openai-completions
+[agent.providers.dianxian-note]   # 键即 provider id；api 默认 openai-completions
 base_url = "https://..."
-api_key = "${DIANXIAN_API_KEY}"
+api_key = "sk-…"                # 由应用从自己的密钥来源读出后填入
 
-[nodes.polish]              # 按节点 id 覆盖
+[agent.nodes.polish]              # 按节点 id 覆盖
 model = "dianxian-note/dots3-note-prev"
 thinking_level = "low"
 skills = ["/path/to/skills"]  # 该节点可用的 skills；不写则没有
 ```
 
-全局字段 `model`、`provider`、`providers`、`thinking_level`、`run_timeout`、`skills`、`include_default_skills`、`mcp_servers`、`tools`、`max_tokens`、`audit_dir`、`extensions`、`cwd`、`structured_retries` 都是 AI 节点的默认值；`[nodes.<id>]` 可以覆盖它们，另有只在节点级生效的 `instructions` 与 `session`。`tools` 是 Python 可调用对象，配置文件里写不了，只能直接传值：`HarnessSettings(model=…, providers={"dianxian-note": {"apiKey": "…"}})`。
+全局字段 `model`、`provider`、`providers`、`thinking_level`、`run_timeout`、`skills`、`include_default_skills`、`mcp_servers`、`tools`、`max_tokens`、`audit_dir`、`extensions`、`cwd`、`structured_retries` 都是 AI 节点的默认值；`[agent.nodes.<id>]` 可以覆盖它们，另有只在节点级生效的 `instructions` 与 `session`。
 
 `skills` 未设置时继承全局值，节点里写 `skills = []` 则该节点不加载任何 skill。`session = true` 在同一个 run 内为同一节点复用 `Agent`（多次调用共享对话）；不同的 run 各自新建会话。
 
@@ -95,10 +97,10 @@ skills = ["/path/to/skills"]  # 该节点可用的 skills；不写则没有
 AI 节点可用的 MCP server 写在全局 `mcp_servers`；`[nodes.<id>]` 里的 `mcp_servers` 按节点整体替换它，写 `mcp_servers = []` 则该节点不接任何 server。字段含义见 [工具：MCP](tools-mcp.md)。
 
 ```toml
-[[mcp_servers]]              # 所有 AI 节点可用
+[[agent.mcp_servers]]              # 所有 AI 节点可用
 url = "https://mcp.example/mcp"
 
-[[nodes.browse.mcp_servers]] # 只给 browse 节点，替换上面的
+[[agent.nodes.browse.mcp_servers]] # 只给 browse 节点，替换上面的
 command = "npx"
 args = ["-y", "chrome-devtools-mcp@latest", "--user-data-dir", "/abs/path/browser-profile"]  # 绝对路径
 tool_prefix = "browser"

@@ -13,7 +13,7 @@ from pi2py import Agent, SidecarCommandError
 
 pytestmark = [
     pytest.mark.skipif(
-        shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
+        shutil.which("node") is None,
         reason="Node.js not available",
     ),
     pytest.mark.skipif(

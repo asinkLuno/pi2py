@@ -580,20 +580,27 @@ def _kill_at_exit() -> None:
 atexit.register(_kill_at_exit)
 
 
-_shared_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, PiProcess] = (
-    weakref.WeakKeyDictionary()
-)
+_SidecarKey = tuple[str | None, str | None]
+"""(node_path, sidecar_dir) as given; agents configured alike share one process."""
+
+_shared_by_loop: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[_SidecarKey, PiProcess]
+] = weakref.WeakKeyDictionary()
 _shared_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
 
 
-async def shared_process() -> PiProcess:
-    """The default sidecar for :class:`pi2py.Agent` on the running event
-    loop, started on first use. It dies with the loop; a crashed one is
-    replaced on the next call."""
+async def shared_process(
+    node_path: str | None = None, sidecar_dir: str | Path | None = None
+) -> PiProcess:
+    """The sidecar for :class:`pi2py.Agent`\\ s on the running event loop that ask for the
+    same ``node_path`` / ``sidecar_dir``, started on first use. It dies with the loop; a
+    crashed one is replaced on the next call."""
     loop = asyncio.get_running_loop()
-    process = _shared_by_loop.get(loop)
+    key = (node_path, None if sidecar_dir is None else str(sidecar_dir))
+    processes = _shared_by_loop.setdefault(loop, {})
+    process = processes.get(key)
     if process is not None and process.alive:
         return process
     lock = _shared_locks.get(loop)
@@ -602,12 +609,12 @@ async def shared_process() -> PiProcess:
         _shared_locks[loop] = lock
     async with lock:
         # double-check: a concurrent caller may have started it meanwhile
-        process = _shared_by_loop.get(loop)
+        process = processes.get(key)
         if process is not None and process.alive:
             return process
         if process is not None:
             await process.close()
-        process = PiProcess()
+        process = PiProcess(node_path=node_path, sidecar_dir=sidecar_dir)
         await process.start()
-        _shared_by_loop[loop] = process
+        processes[key] = process
     return process

@@ -7,7 +7,6 @@ turn 1 calls its tool, turn 2 sees the tool result.
 """
 
 import json
-import os
 import shutil
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from conftest import FakeOpenAI
 
 from pi2py import Agent, PiProcess, SidecarCommandError
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 EXTENSION_TS = """

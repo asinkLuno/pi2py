@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 lazy from collections.abc import Iterator
 
-from pi2py.config import Pi2pyConfig
 from pi2py.errors import Pi2pyError
 
 MIN_NODE = (22, 19, 0)
@@ -71,10 +70,9 @@ def _static_candidates(home: Path) -> Iterator[str]:
             yield str(path)
 
 
-def _candidates() -> Iterator[str]:
-    # Explicit override: if set, it is the only candidate.
-    if override := Pi2pyConfig().node:
-        yield override
+def _candidates(node: str | None) -> Iterator[str]:
+    if node is not None:
+        yield node
         return
     if found := shutil.which("node"):
         yield found
@@ -88,15 +86,15 @@ def _candidates() -> Iterator[str]:
         yield from _version_dir_candidates(fnm_root, "installation", "node")
 
 
-def find_node() -> str:
+def find_node(node: str | None = None) -> str:
     """Return the path of a Node.js >= 22.19.0 runtime.
 
-    Search order: $PI2PY_NODE, PATH, nvm (newest first), volta, asdf,
-    common install locations, fnm (newest first). Raises NodeNotFoundError
-    otherwise.
+    ``node``, when given, is the only candidate. Otherwise search order:
+    PATH, nvm (newest first), volta, asdf, common install locations, fnm
+    (newest first). Raises NodeNotFoundError otherwise.
     """
     rejected: list[str] = []
-    for candidate in _candidates():
+    for candidate in _candidates(node):
         path = shutil.which(candidate) if os.sep not in candidate else candidate
         if not path or not os.path.isfile(path):
             rejected.append(f"{candidate} (missing)")
@@ -118,5 +116,5 @@ def find_node() -> str:
     raise NodeNotFoundError(
         "pi2py needs Node.js >= 22.19.0 (pi's requirement).\n"
         f"Candidates considered:\n  {detail}\n"
-        "Install one, e.g. `nvm install 22`, or point PI2PY_NODE at a node binary."
+        "Install one, e.g. `nvm install 22`, or pass node_path to pin a specific binary."
     )

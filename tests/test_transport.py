@@ -2,9 +2,9 @@
 concurrency, event forwarding, process lifetime, and the per-loop shared process."""
 
 import asyncio
-import os
 import shutil
 import time
+from pathlib import Path
 from typing import Any
 lazy from collections.abc import Callable
 
@@ -14,7 +14,7 @@ from pi2py import PiProcess, SidecarTimeout
 from pi2py.transport import _kill_at_exit, shared_process
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None and os.environ.get("PI2PY_NODE") is None,
+    shutil.which("node") is None,
     reason="Node.js not available",
 )
 
@@ -103,6 +103,30 @@ def test_shared_process_is_one_per_loop_and_replaces_a_dead_one() -> None:
 
     fresh = asyncio.run(main2())
     assert fresh is not revived
+
+
+async def test_shared_process_is_keyed_by_node_and_sidecar_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[tuple[str | None, Path | None]] = []
+
+    class FakeProcess:
+        alive = True
+
+        def __init__(self, node_path: str | None = None, sidecar_dir: Path | None = None) -> None:
+            created.append((node_path, sidecar_dir))
+
+        async def start(self) -> None: ...
+
+        async def close(self) -> None:
+            self.alive = False
+
+    monkeypatch.setattr("pi2py.transport.PiProcess", FakeProcess)
+    default = await shared_process()
+    assert await shared_process() is default
+    pinned = await shared_process("/opt/node/bin/node", Path("/tmp/sidecar"))
+    assert pinned is not default
+    assert created == [(None, None), ("/opt/node/bin/node", Path("/tmp/sidecar"))]
 
 
 # The loop is abandoned below, so asyncio's "task destroyed while pending" report

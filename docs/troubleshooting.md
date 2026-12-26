@@ -11,16 +11,16 @@
 **处理**：
 
 - 容器、CI 或批量部署里，在构建阶段预热一次：跑任意一个 `prompt`，或者直接调用 `ensure_sidecar()`。
-- 把 `PI2PY_SIDECAR_DIR` 指向一个持久化的缓存卷，让安装只发生一次。
+- 把 `sidecar_dir` 指向一个持久化的缓存卷，让安装只发生一次。
 - 升级 pi2py 后会再装一次：缓存目录名带 wheel 内 sidecar 文件的内容哈希，文件变了就换目录重装。
 
 ## `NodeNotFoundError`
 
 **现象**：`pi2py needs Node.js >= 22.19.0 ... Candidates considered: ...`
 
-**原因**：找不到 Node，或找到的版本低于 22.19.0。搜索顺序是 `$PI2PY_NODE`、`PATH`、nvm、volta、asdf。
+**原因**：找不到 Node，或找到的版本低于 22.19.0。搜索顺序是 `node_path`（若传了）、`PATH`、nvm、volta、asdf。
 
-**处理**：报错里列出了检查过的路径。装一个 Node 22（如 `nvm install 22`），或者用 `PI2PY_NODE` 直接指向 node 可执行文件。用 nvm 装的 Node 如果没有 `nvm use` 过，可能不在 `PATH` 里——pi2py 会扫 nvm 目录，但显式设 `PI2PY_NODE` 最稳。
+**处理**：报错里列出了检查过的路径。装一个 Node 22（如 `nvm install 22`），或者把 `node_path` 直接指向 node 可执行文件。用 nvm 装的 Node 如果没有 `nvm use` 过，可能不在 `PATH` 里——pi2py 会扫 nvm 目录，但显式传 `node_path` 最稳。
 
 ## `SidecarInstallError`
 
@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | `npm not found next to <node> or on PATH` | 找到了 node 但旁边没有 npm | 把 npm 所在目录加进 `PATH`，或换一个完整的 Node 发行版 |
 | `npm ci` 执行失败（`failed to run in <dir>`） | npm 进程启动失败或网络不通 | 检查网络与 npm 源（`npm config get registry`），修好后删掉该目录重试 |
-| `refusing to replace <dir>: it exists but is not a pi2py sidecar directory` | `PI2PY_SIDECAR_DIR` 指向了一个不是 pi2py 创建的目录 | 把它指向空目录，或指向以前由 pi2py 安装的目录 |
+| `refusing to replace <dir>: it exists but is not a pi2py sidecar directory` | `sidecar_dir` 指向了一个不是 pi2py 创建的目录 | 把它指向空目录，或指向以前由 pi2py 安装的目录 |
 
 ## `sidecar did not report ready within 15s`
 
@@ -39,7 +39,7 @@
 **处理**：看报错里附带的 stderr。常见来源：
 
 - Node 版本不满足 sidecar 内某个依赖的要求：换 Node 22 LTS。
-- 缓存目录损坏（`node_modules` 不完整）：删掉 `PI2PY_SIDECAR_DIR` 指向的目录，让它重装。
+- 缓存目录损坏（`node_modules` 不完整）：删掉 `sidecar_dir` 指向的目录，让它重装。
 - 需要更长启动时间（慢盘、首次加载）：`PiProcess(startup_timeout=60)`，再把该进程传给 `Agent(process=...)`。
 
 ## `PiProcessError: sidecar exited (code ...)`（运行中崩溃）

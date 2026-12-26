@@ -132,11 +132,6 @@ class FakeOpenAI:
         return [str(m["content"]) for m in body.get("messages", []) if m.get("role") == "tool"]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def sidecar_env(tmp_path_factory: pytest.TempPathFactory) -> None:
-    os.environ["PI2PY_SIDECAR_DIR"] = str(tmp_path_factory.mktemp("sidecar"))
-
-
 @pytest.fixture(autouse=True)
 def _isolate_default_extensions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests independent of extension packages installed in the real ~/.pi."""

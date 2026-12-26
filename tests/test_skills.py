@@ -6,7 +6,6 @@ turn 1 must carry the <available_skills> system block and the read_skill
 tool; the model calls read_skill; turn 2 answers from the tool result.
 """
 
-import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,7 +18,7 @@ from conftest import FakeOpenAI
 
 from pi2py import Agent, Skill, default_skill_dirs, load_skill, load_skills
 
-NODE = shutil.which("node") or os.environ.get("PI2PY_NODE")
+NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 

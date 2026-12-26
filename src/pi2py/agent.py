@@ -10,10 +10,11 @@
 * ``await steer(text)`` / ``await continue_run()`` — reach into a turn in flight
   or start the next one without new input;
 * ``messages`` — the transcript so far, owned here and replayed to the model
+* ``messages`` — the transcript so far, owned here and replayed to the model
   on every turn. ``await reset()`` starts over.
 
-Every agent without an explicit ``process`` shares one sidecar process per
-event loop.
+Every agent without an explicit ``process`` shares one sidecar process per event
+loop with the agents that ask for the same ``node_path`` and ``sidecar_dir``.
 """
 
 import asyncio
@@ -29,14 +30,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
     from rich.console import Console
 
 
-from pi2py.config import THINKING_LEVELS, ThinkingLevel
 from pi2py.extensions import default_extension_paths
 from pi2py.model import ModelRegistry, ModelResolutionError, Provider, ResolvedModel
 from pi2py.render import RunPrinter
@@ -45,15 +45,22 @@ from pi2py.structured import StructuredOutputError, parse_structured, schema_pro
 from pi2py.tools import Tool, Toolset
 from pi2py.transport import ProcessHandle, Record, SidecarCommandError, shared_process
 
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+"""How hard the model is allowed to think; mapped to each provider's levels."""
+THINKING_LEVELS = frozenset(get_args(ThinkingLevel))
+"""Values ``thinking_level`` accepts — exactly what the agent runtime accepts."""
+
 log = logging.getLogger(__name__)
 
 __all__ = (
+    "THINKING_LEVELS",
     "Agent",
     "AgentError",
     "AgentEvent",
     "EventStream",
     "McpServer",
     "Reply",
+    "ThinkingLevel",
     "Usage",
 )
 
@@ -450,6 +457,8 @@ class Agent:
         name: str | None = None,
         audit_dir: str | Path | None = None,
         process: ProcessHandle | None = None,
+        node_path: str | None = None,
+        sidecar_dir: str | Path | None = None,
         tools: Sequence[Tool] = (),
         max_tokens: int | None = None,
     ) -> None:
@@ -496,6 +505,8 @@ class Agent:
         self._audit_dir = Path(audit_dir) if audit_dir is not None else None
         self._id = uuid.uuid4().hex
         self._process = process
+        self._node_path = node_path
+        self._sidecar_dir = sidecar_dir
         self._turn_lock = asyncio.Lock()
         self.messages: list[dict] = []
 
@@ -730,7 +741,11 @@ class Agent:
         )
 
     async def _ensure_process(self) -> ProcessHandle:
-        process = self._process if self._process is not None else await shared_process()
+        process = (
+            self._process
+            if self._process is not None
+            else await shared_process(self._node_path, self._sidecar_dir)
+        )
         if self._toolset.handlers:
             # the process may have been injected or replaced since the last turn
             process.bind_tools(self._id, self._toolset)

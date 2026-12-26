@@ -178,7 +178,7 @@ async def test_stream_yields_events_then_exposes_output() -> None:
 async def test_stream_reports_error_instead_of_hanging(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed sidecar startup surfaces as the stream's error, never a hang."""
 
-    async def no_sidecar() -> None:
+    async def no_sidecar(*args: object) -> None:
         raise RuntimeError("sidecar failed to start")
 
     monkeypatch.setattr("pi2py.agent.shared_process", no_sidecar)
