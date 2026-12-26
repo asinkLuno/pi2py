@@ -41,8 +41,15 @@ class StubProcess:
         text = self.replies.pop(0)
         new = [{"role": "assistant", "content": [{"type": "text", "text": text}]}]
         if on_event is not None:
-            on_event({"kind": "agent", "event": {"type": "message_update",
-                       "assistantMessageEvent": {"type": "text_delta", "delta": text}}})
+            on_event(
+                {
+                    "kind": "agent",
+                    "event": {
+                        "type": "message_update",
+                        "assistantMessageEvent": {"type": "text_delta", "delta": text},
+                    },
+                }
+            )
         return {
             "content": text,
             "messages": [*payload.get("messages", []), *new],
@@ -110,8 +117,7 @@ agent = Agent(model="fake-model", provider=fake.provider())
 
 ```python
 @pytest.mark.skipif(not os.environ.get("PI2PY_TEST_API_KEY"), reason="no live key")
-async def test_live_roundtrip() -> None:
-    ...
+async def test_live_roundtrip() -> None: ...
 ```
 
 ## 测试什么

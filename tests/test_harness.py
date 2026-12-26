@@ -82,7 +82,10 @@ class Score(BaseModel):
 def h() -> Harness[State, str, str]:
     settings = HarnessSettings(
         model="prov/m",
-        providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}, "other": {"apiKey": "k", "baseUrl": "https://x.example"}},
+        providers={
+            "prov": {"apiKey": "k", "baseUrl": "https://x.example"},
+            "other": {"apiKey": "k", "baseUrl": "https://x.example"},
+        },
     )
     return Harness(
         state_type=State,
@@ -503,7 +506,9 @@ async def test_cache_skips_nodes_whose_inputs_state_and_model_are_unchanged() ->
         state_type=State,
         output_type=str,
         cache=DictCache(),
-        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
+        settings=HarnessSettings(
+            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}
+        ),
     )
     h._process = ScriptedProcess(lambda p: f"draft of {p['input']}")
     calls: list[str] = []
@@ -574,7 +579,11 @@ def test_message_log_extend_returns_the_set_patches() -> None:
         ]
     )
     assert [(op["op"], op["index"]) for op in ops] == [("set", 0), ("set", 1)]
-    assert ops[1]["message"] == {"role": "assistant", "model": None, "blocks": [{"type": "text", "text": "yo"}]}
+    assert ops[1]["message"] == {
+        "role": "assistant",
+        "model": None,
+        "blocks": [{"type": "text", "text": "yo"}],
+    }
 
 
 async def test_node_session_setting_survives_an_unset_ai_session_argument() -> None:
@@ -595,9 +604,7 @@ async def test_node_session_setting_survives_an_unset_ai_session_argument() -> N
 
 
 def test_node_skills_fall_back_to_the_harness_default() -> None:
-    settings = HarnessSettings(
-        skills=[Path("/global/skills")], nodes={"explicit": {"skills": []}}
-    )
+    settings = HarnessSettings(skills=[Path("/global/skills")], nodes={"explicit": {"skills": []}})
     assert settings.node("unset").skills == [Path("/global/skills")]
     assert settings.node("explicit").skills == []
     assert NodeSettings().skills is None
@@ -607,7 +614,9 @@ async def test_two_asks_in_one_attempt_share_one_message_log() -> None:
     h = Harness(
         state_type=State,
         output_type=str,
-        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
+        settings=HarnessSettings(
+            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}
+        ),
     )
     turn = [{"role": "assistant", "content": [{"type": "text", "text": "m"}]}]
     h._process = ScriptedProcess(lambda p: '{"total": 1}', new_messages=turn)
@@ -631,7 +640,10 @@ async def test_session_ask_with_new_settings_fails_loudly() -> None:
         output_type=str,
         settings=HarnessSettings(
             model="prov/m",
-            providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}, "other": {"apiKey": "k", "baseUrl": "https://x.example"}},
+            providers={
+                "prov": {"apiKey": "k", "baseUrl": "https://x.example"},
+                "other": {"apiKey": "k", "baseUrl": "https://x.example"},
+            },
         ),
     )
     h._process = ScriptedProcess(lambda p: "ok")
@@ -651,7 +663,9 @@ async def test_session_agents_are_dropped_when_the_run_ends() -> None:
         state_type=State,
         output_type=str,
         settings=HarnessSettings(
-            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}, nodes={"talk": {"session": True}}
+            model="prov/m",
+            providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}},
+            nodes={"talk": {"session": True}},
         ),
     )
     proc = ScriptedProcess(lambda p: "ok")
@@ -682,7 +696,9 @@ async def test_failed_process_start_leaves_no_process_behind(
     h = Harness(
         state_type=State,
         output_type=str,
-        settings=HarnessSettings(model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}),
+        settings=HarnessSettings(
+            model="prov/m", providers={"prov": {"apiKey": "k", "baseUrl": "https://x.example"}}
+        ),
     )
     work = h.ai("work", "do")
     h.add(h.edge_from(h.start_node).to(work), h.edge_from(work).to(h.end_node))
@@ -784,7 +800,9 @@ async def test_harness_chain_route_tools_max_tokens_usage_and_console() -> None:
         """Echo text."""
         return text
 
-    proc = ScriptedProcess(lambda p: f"ok:{p['maxTokens']}:{[t['name'] for t in p.get('tools', [])]}")
+    proc = ScriptedProcess(
+        lambda p: f"ok:{p['maxTokens']}:{[t['name'] for t in p.get('tools', [])]}"
+    )
     h = Harness(
         state_type=State,
         output_type=str,

@@ -495,7 +495,10 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
         """Wire ``start_node → nodes[0] → … → nodes[-1] → end_node`` in order."""
         resolved = [self.node(n) if isinstance(n, str) else n for n in nodes]
         self.add(
-            *(self.edge_from(a).to(b) for a, b in pairwise((self.start_node, *resolved, self.end_node)))
+            *(
+                self.edge_from(a).to(b)
+                for a, b in pairwise((self.start_node, *resolved, self.end_node))
+            )
         )
 
     def build(self) -> Graph[Any, RunDeps, InputT, OutputT]:
@@ -542,9 +545,7 @@ class Harness[StateT: BaseModel | None, OutputT, InputT = Any]:
                     while not isinstance(batch, EndMarker):
                         batch = await graph_run.next()
                 run.status, run.output = "completed", batch.value
-                deps.emit(
-                    {"type": "run_finished", "status": "completed", "output": run.output}
-                )
+                deps.emit({"type": "run_finished", "status": "completed", "output": run.output})
             except BaseException as e:
                 run.status, run.error = "failed", f"{type(e).__name__}: {e}"
                 deps.emit({"type": "run_finished", "status": "failed", "error": run.error})

@@ -383,7 +383,9 @@ async def test_reset_waits_for_in_flight_prompt_so_messages_stay_cleared() -> No
                 await gate.wait()
                 return {
                     "content": "hi",
-                    "messages": [{"role": "assistant", "content": [{"type": "text", "text": "hi"}]}],
+                    "messages": [
+                        {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
+                    ],
                     "newMessages": [],
                 }
             return {"cleared": True}
@@ -421,7 +423,11 @@ async def test_structured_retries_hold_turn_lock_across_attempts() -> None:
             await asyncio.sleep(0.02)
             reply = '{"total": "bad"}' if text == "rate" else '{"total": 9}'
             msg = [{"role": "assistant", "content": [{"type": "text", "text": reply}]}]
-            return {"content": reply, "messages": list(payload.get("messages", [])) + msg, "newMessages": msg}
+            return {
+                "content": reply,
+                "messages": list(payload.get("messages", [])) + msg,
+                "newMessages": msg,
+            }
 
         async def close(self) -> None:
             pass

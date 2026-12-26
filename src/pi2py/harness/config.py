@@ -142,7 +142,9 @@ class HarnessSettings(_HarnessFields):
         cfg = base.with_overrides(**overrides)
         if cfg.model is None:
             target = f"node {node_id!r}" if node_id else "agent"
-            raise ValueError(f"{target} needs a model: set model globally or on nodes.{node_id or '<name>'}")
+            raise ValueError(
+                f"{target} needs a model: set model globally or on nodes.{node_id or '<name>'}"
+            )
         extra: dict[str, Any] = {}
         if cfg.structured_retries is not None:
             extra["structured_retries"] = cfg.structured_retries

@@ -258,9 +258,7 @@ def test_sidecar_rejects_non_object_line_without_dying() -> None:
     )
     assert res.returncode == 0, res.stderr
     records = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
-    errors = [
-        r for r in records if r.get("type") == "response" and r.get("success") is False
-    ]
+    errors = [r for r in records if r.get("type") == "response" and r.get("success") is False]
     assert len(errors) == 2, f"expected two error responses, got: {records}"
     assert all(r.get("id") is None for r in errors)
     assert any(
@@ -606,7 +604,9 @@ def test_ensure_sidecar_updates_stale_script_when_override_dir_set(
 
 
 def test_agent_thinking_level_forwarded_and_validated() -> None:
-    agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"}, thinking_level="high")
+    agent = Agent(
+        model="m", provider={"id": "p", "baseUrl": "http://localhost:9"}, thinking_level="high"
+    )
     assert agent._payload["thinkingLevel"] == "high"
 
     default_agent = Agent(model="m", provider={"id": "p", "baseUrl": "http://localhost:9"})
