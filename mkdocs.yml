@@ -35,6 +35,7 @@ nav:
   - 工程实践:
       - 最佳实践: best-practices.md
       - 测试: testing.md
+      - CLI：与 cyclopts 集成: cyclopts.md
       - 故障排查: troubleshooting.md
   - 原理:
       - Sidecar 机制: sidecar.md

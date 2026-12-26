@@ -85,6 +85,7 @@ agent = Agent(model="dots3-note-prev", provider=PROVIDER)  # 已指定 provider�
 | 扩展 Agent | [Harness：图编排](harness.md) | 把多个 AI 节点与函数节点编成带缓存的图 |
 | 工程实践 | [最佳实践](best-practices.md) | 生命周期、配置、对话、工具、超时、部署怎么用对 |
 | 工程实践 | [测试](testing.md) | 不调真实模型怎么测你的 agent 程序 |
+| 工程实践 | [CLI：与 cyclopts 集成](cyclopts.md) | 用 cyclopts 做命令行时，怎么和 pi2py 共用输出、处理错误、写管道友好的命令 |
 | 工程实践 | [故障排查](troubleshooting.md) | 已经出错了：按症状查原因与处理办法 |
 | 原理 | [Sidecar 机制](sidecar.md) | sidecar 如何启动、协议长什么样、出错时怎么处理 |
 
