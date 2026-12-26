@@ -67,14 +67,14 @@ async def score(ctx: NodeContext[State]) -> int:
 
 `ctx.emit({...})` 向 `h.on_event` 发一条进度事件。
 
-## 配置（pydantic-settings）
+## 配置
 
-`HarnessSettings` 的来源优先级：构造参数 > 环境变量（前缀 `PI2PY_`）> `.env` > 当前目录的 `pi2py.toml`。
+`HarnessSettings()` 是纯 pydantic 模型，**不读**环境变量、`.env` 或 `pi2py.toml`，所以可以原样嵌进你自己的配置模型里。要这些来源时显式调用 `HarnessSettings.from_env()`，它的来源优先级：构造参数 > 环境变量（前缀 `PI2PY_`）> `.env` > 当前目录的 `pi2py.toml`。
 
 ```toml
 # pi2py.toml
 model = "dianxian-note/dots3-note-prev"   # AI 节点的默认模型
-# 全局 skills 字段当前尚未接入节点；请在 [nodes.<id>] 下配置
+# 全局字段是所有 AI 节点的默认值；[nodes.<id>] 按节点覆盖
 
 [providers.dianxian-note]   # 键即 provider id；api 默认 openai-completions
 base_url = "https://..."
@@ -86,9 +86,9 @@ thinking_level = "low"
 skills = ["/path/to/skills"]  # 该节点可用的 skills；不写则没有
 ```
 
-`[nodes.<id>]` 可覆盖 `model`、`provider`、`instructions`、`skills`、`thinking_level`、`run_timeout`、`session`、`mcp_servers`。也可以直接传值：`HarnessSettings(model=…, providers={"dianxian-note": {"apiKey": "…"}})`。
+全局字段 `model`、`provider`、`providers`、`thinking_level`、`run_timeout`、`skills`、`include_default_skills`、`mcp_servers`、`tools`、`max_tokens`、`audit_dir`、`extensions`、`cwd`、`structured_retries` 都是 AI 节点的默认值；`[nodes.<id>]` 可以覆盖它们，另有只在节点级生效的 `instructions` 与 `session`。`tools` 是 Python 可调用对象，配置文件里写不了，只能直接传值：`HarnessSettings(model=…, providers={"dianxian-note": {"apiKey": "…"}})`。
 
-`skills` 目前只认节点级配置；未配置的 AI 节点没有 skills。`session = true` 在同一个 run 内为同一节点复用 `Agent`（多次调用共享对话）；不同的 run 各自新建会话。
+`skills` 未设置时继承全局值，节点里写 `skills = []` 则该节点不加载任何 skill。`session = true` 在同一个 run 内为同一节点复用 `Agent`（多次调用共享对话）；不同的 run 各自新建会话。
 
 ### MCP 工具（含浏览器）
 
@@ -104,7 +104,7 @@ args = ["-y", "chrome-devtools-mcp@latest", "--user-data-dir", "/abs/path/browse
 tool_prefix = "browser"
 ```
 
-浏览器就是这样接入的：pi2py 不绑定浏览器实现，`--user-data-dir` 指向固定目录即可保留登录状态（详见 [工具：MCP](tools-mcp.md#%E6%B5%8F%E8%A7%88%E5%99%A8)）。
+浏览器就是这样接入的：pi2py 不绑定浏览器实现，`--user-data-dir` 指向固定目录即可保留登录状态（详见 [工具：MCP](tools-mcp.md)）。
 
 ## 运行记录
 

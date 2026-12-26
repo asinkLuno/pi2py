@@ -30,7 +30,7 @@ asyncio.run(main())
 | 写法 | 含义 |
 | --- | --- |
 | `Agent(model="dianxian-note/dots3-note-prev")` | 从 pi 自己的 `~/.pi/agent/models.json` 里找 provider（`ModelRegistry.default()`） |
-| `Agent(model=..., provider={...})` | 内联一个 provider，字典或 `Provider` 都行，字段与 models.json 的自定义条目同构（`baseUrl` / `api_key` 两种拼法都接受；`${VAR}` 会从环境变量展开，变量不存在则报错） |
+| `Agent(model=..., provider={...})` | 内联一个 provider，`model` 写该 provider 内的裸 id，字典或 `Provider` 都行，字段与 models.json 的自定义条目同构（`baseUrl` / `api_key` 两种拼法都接受；`${VAR}` 会从环境变量展开，变量不存在则报错） |
 | `Agent(model=..., registry=ModelRegistry({...}))` | 多个 provider 一起注册；`ModelRegistry.from_pi_config(path)` 可以读别的 models.json |
 
 找不到 provider、或裸模型名对应多个 provider 时抛 `ModelResolutionError`。按会话路由的 provider（如 opencode-go）加一行 `"sessionHeader": "x-opencode-session"`，sidecar 会把 agent 的会话 id 放进这个请求头。
@@ -45,7 +45,7 @@ await agent.stream("你好").print()  # rich 渲染到终端：思考置灰、�
 ```
 
 - `Reply`：`content`（最后的 assistant 文本）、`usage`（本轮的输入 / 输出 / 缓存 / 推理 token 与费用，`usage.as_dict()`）、`messages`（到本轮为止的完整对话，不含 system）、`new_messages`（本轮新增）、`elapsed_ms`、`events`（仅 stream）、`structured_output`。
-- `EventStream` 是 `AgentEvent` 的异步迭代器；迭代结束后 `.output` 就是 `Reply`，`await stream.drain()` 丢弃剩余事件直接拿结果，`await stream.print()` 边渲染边拿结果。即使提前退出循环，sidecar 那边的这一轮仍会跑完，`agent.messages` 照常更新。
+- `EventStream` 是 `AgentEvent` 的异步迭代器；迭代结束后 `.output` 就是 `Reply`，`await stream.drain()` 丢弃剩余事件直接拿结果，`await stream.print()` 边渲染边拿结果。提前退出要用 `async with agent.stream(...) as stream:`：退出时取消在途的那一轮并释放轮锁，这一轮不会写入 `agent.messages`；想让它跑完就用 `drain()`。
 - `AgentEvent`：`type`（pi-agent-core 的事件名，如 `message_update`、`message_end`、工具调用）和 `raw`（原始事件），便捷属性 `.delta`（正文增量）、`.thinking_delta`（思考增量）、`.message`（`message_end` 时的完整消息）、`.content`。
 - sidecar 拒绝运行、模型 / provider 报错，或 `run_timeout` 到期被 sidecar 看门狗中止，抛 `AgentError`（`status_code` 带上 provider 的 HTTP 状态码，若有）。
 

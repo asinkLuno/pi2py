@@ -25,7 +25,7 @@ pi 的 agent 核心是一个 Node 包（`@earendil-works/pi-agent-core`）。pi2
 1. **`find_node()`**：定位一个 Node ≥ 22.19.0（pi 的要求）。搜索顺序：
    `$PI2PY_NODE`（设了就只认它）→ `PATH` → nvm（取最新）→ volta → asdf shim → `/usr/local/bin`、`/usr/bin`、`/opt/homebrew/bin` → fnm（取最新）。每个候选跑 `node --version` 验证，结果按路径缓存；全部失败时抛 `NodeNotFoundError`，错误信息列出每个候选被拒绝的原因。
 1. **`ensure_sidecar()`**：缓存目录 `platformdirs` 用户缓存目录（Linux 通常为 `~/.cache/pi2py/`）下的 `sidecar-<hash>/`（`hash` 是随 wheel 分发的三个文件 sidecar.mjs + package.json + package-lock.json 的内容哈希前 12 位，任一变化就自动换目录重装——只看锁文件的话，升级后缓存里会跑旧 sidecar 脚本）。命中 `.complete` 标记直接返回；否则把 wheel 内的三个文件拷进暂存目录，`npm ci --ignore-scripts --no-audit --no-fund`（600s 超时），写 `.complete` 后原子 rename 成正式目录。并发安装靠 rename 竞态裁决：输了的一方发现目标已完整就直接复用。
-1. **握手**：spawn `node sidecar.mjs`（cwd 为缓存目录），sidecar 自检 Node 版本后回发 `ready` 记录（协议版本 + Node 版本）。Python 校验协议号必须等于 1，15 秒超时或版本不符则 kill 进程并报错。
+1. **握手**：spawn `node sidecar.mjs`（cwd 为缓存目录），sidecar 自检 Node 版本后回发 `ready` 记录（协议版本 + Node 版本）。Python 校验协议号必须等于 2，15 秒超时或版本不符则 kill 进程并报错。
 
 ```mermaid
 sequenceDiagram
